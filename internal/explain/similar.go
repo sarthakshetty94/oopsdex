@@ -50,7 +50,7 @@ var common = map[string]bool{}
 func init() {
 	for _, word := range strings.Fields("a an the of to in on is are was be by for with and or not it this that from at as has have " +
 		"can cannot cant could no my your you after they its does doesn don t s if when " +
-		"error errors exception fatal failed warning problem something nothing app code page") {
+		"error errors exception fatal failed warning problem something nothing app code page test pass") {
 		common[word] = true
 	}
 }
@@ -80,6 +80,9 @@ func wordsOf(text string) []string {
 					break
 				}
 			}
+		}
+		if common[word] { // "passed" and "tests" above became "pass" and "test"
+			continue
 		}
 		if !seen[word] {
 			seen[word] = true
@@ -162,10 +165,20 @@ func similar(lines []string, entries []handbook.Entry) []*handbook.Entry {
 		}
 		for e := range entries {
 			score := 0.0
+			shared := 0         // words of the line that the entry also has
+			rareShared := false // one of them is in few entries, like "deadlock"
 			for i, word := range words {
+				if weights[e][word] > 0 {
+					shared++
+					rareShared = rareShared || count[word]*50 <= len(entries)
+				}
 				score += weights[e][word] * sure[i] * rare(word)
 			}
-			if total > 0 {
+			// One shared word that is everywhere is a coincidence, not a
+			// likeness: a healthy line and an entry about nginx can both
+			// say "12". One rare word on its own is enough, as in a
+			// search for "TS2307" or "cors".
+			if total > 0 && (shared >= 2 || rareShared) {
 				best[e] = max(best[e], score/total)
 			}
 		}

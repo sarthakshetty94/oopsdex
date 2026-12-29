@@ -102,3 +102,31 @@ func TestLogHidesSecretsInFindingsAndUnknown(t *testing.T) {
 		t.Errorf("unknown line should hide password: %q", gotUnknown)
 	}
 }
+
+// A line that says there are no errors, or only names a thing like error_log,
+// is healthy. bot/bot.test.js has the same lines.
+func TestLogHealthyErrorMentions(t *testing.T) {
+	for line, want := range map[string]bool{
+		`Tests: 0 failed, 12 passed, 0 errors`:        false,
+		`no errors found`:                             false,
+		`No error: all checks passed`:                 false,
+		`writing to /var/log/nginx/error.log`:         false,
+		`error_log is set to /var/log/php_errors.log`: false,
+		`2 errors found`:                              true,
+		`10 errors, 0 warnings`:                       true,
+		`0 errors, but one Error: connection refused`: true,
+		`fatal_error: the worker died`:                true,
+		`error_log: PHP Fatal error: out of memory`:   true,
+	} {
+		report, err := Log(strings.NewReader(line), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := len(report.Unknown) == 1; got != want {
+			t.Errorf("%s: looks like an error: got %v, want %v", line, got, want)
+		}
+		if !want && len(report.Similar) != 0 {
+			t.Errorf("%s: healthy, but similar entries were guessed: %v", line, report.Similar)
+		}
+	}
+}

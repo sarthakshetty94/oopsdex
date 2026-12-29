@@ -139,3 +139,19 @@ func BenchmarkSimilar(b *testing.B) {
 		}
 	}
 }
+
+// One shared word that is everywhere is a coincidence: the healthy line
+// shares "12" with an entry about nginx, and that is not a likeness.
+// One rare word on its own is enough, as in a search for "TS2307".
+func TestSimilarOneSharedWordMustBeRare(t *testing.T) {
+	entries := realEntries(t)
+	if got := ids(t, "Tests: 0 failed, 12 passed, 0 errors", entries); got != "" {
+		t.Errorf("healthy line: got %s, want nothing", got)
+	}
+	if got := ids(t, "nginx", entries); got != "" {
+		t.Errorf("one common word: got %s, want nothing", got)
+	}
+	if got := ids(t, "TS2307", entries); got != "js/typescript/cannot-find-module" {
+		t.Errorf("one rare word: got %q, want js/typescript/cannot-find-module", got)
+	}
+}

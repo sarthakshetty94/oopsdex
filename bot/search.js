@@ -46,7 +46,16 @@ function find(entry, line) {
 // The same as looksLikeError in internal/explain/explain.go.
 const ERROR_WORDS = ["error", "Error", "ERR", "xception", "fatal", "Fatal", "FATAL", "panic:", "SQLSTATE"];
 const MISSING_CLASS = /Class \S+ not found/;
-const looksLikeError = (line) => ERROR_WORDS.some((word) => line.includes(word)) || MISSING_CLASS.test(line);
+// A mention of errors that says there are none, or only names a thing, like
+// error_log, is a healthy line. Only the word itself goes, so "fatal_error"
+// still has its "fatal".
+const NO_ERRORS = /\b(?:0|no|zero)\s+errors?\b/gi;
+const ERROR_NAME = /(?:[a-z0-9_.-]*errors?(?:_[a-z0-9_]+|\.log\b)|[a-z0-9]+_errors?\b|errorlog\b)/gi;
+const looksLikeError = (line) => {
+  const rest = line.replace(NO_ERRORS, " ")
+    .replace(ERROR_NAME, (name) => name.replace(/errors?/i, " "));
+  return ERROR_WORDS.some((word) => rest.includes(word)) || MISSING_CLASS.test(rest);
+};
 
 // explain returns the known errors in the order they appear. If there are none,
 // unknown has up to three lines that look like an error.
@@ -74,7 +83,7 @@ export function explain(text, errors) {
 // Words that say nothing about an error, because they are everywhere.
 const COMMON = new Set(("a an the of to in on is are was be by for with and or not it this that from at as has have " +
   "can cannot cant could no my your you after they its does doesn don t s if when " +
-  "error errors exception fatal failed warning problem something nothing app code page").split(" "));
+  "error errors exception fatal failed warning problem something nothing app code page test pass").split(" "));
 
 // wordsOf returns the words of a text: "java.lang.NullPointerException" is one word, and
 // also gives java, lang, null and pointer.
@@ -82,7 +91,9 @@ function wordsOf(text) {
   const parts = text.replace(/([a-z])([A-Z])/g, "$1 $2").toLowerCase().match(/[a-z0-9]+/g) ?? [];
   const whole = text.toLowerCase().match(/[a-z0-9_.]*[a-z0-9]/g) ?? [];
   const words = [...parts, ...whole].filter((word) => word.length > 1 && !COMMON.has(word));
-  return new Set(words.map((word) => word.length > 4 ? word.replace(/(ing|ed|es|s)$/, "") : word));
+  // "passed" and "tests" become "pass" and "test", which are common too.
+  return new Set(words.map((word) => word.length > 4 ? word.replace(/(ing|ed|es|s)$/, "") : word)
+    .filter((word) => !COMMON.has(word)));
 }
 
 // sameWithTypo says whether only one letter is wrong, missing, extra or swapped.
@@ -130,8 +141,12 @@ function similarTo(errors) {
         count.has(word) ? [word, 1] : [known.find((other) => sameWithTypo(word, other)) ?? word, 0.8]);
       const total = words.reduce((sum, [word]) => sum + rare(word), 0);
       for (const { entry, words: has } of entries) {
+        // One shared word that is everywhere is a coincidence, not a
+        // likeness. One rare word on its own is enough, as in "TS2307".
+        const shared = words.filter(([word]) => has.has(word));
+        const rareShared = shared.some(([word]) => count.get(word) * 50 <= entries.length);
         const score = words.reduce((sum, [word, sure]) => sum + (has.get(word) ?? 0) * sure * rare(word), 0) / total;
-        if (score >= ENOUGH && score > (found.get(entry) ?? 0)) found.set(entry, score);
+        if ((shared.length >= 2 || rareShared) && score >= ENOUGH && score > (found.get(entry) ?? 0)) found.set(entry, score);
       }
     }
     return [...found];
