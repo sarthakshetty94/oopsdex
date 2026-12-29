@@ -472,6 +472,9 @@ test("no ignore comment where it isn't safe or isn't needed", () => {
   assert.equal(add("plaintext", "key.pem", ["-----BEGIN PRIVATE KEY-----"], 0), null, "unknown files");
   assert.equal(add("python", "a.py", ["eval(x)  # oopsdex:ignore it's fine"], 0), null, "already marked");
   assert.equal(add("python", "a.py", ["# oopsdex:ignore", "eval(x)"], 1), null, "marked above");
+  assert.deepEqual(add("python", "a.py", ["eval(a) # oopsdex:ignore", "eval(b)"], 1),
+    ["eval(a) # oopsdex:ignore", "eval(b) # oopsdex:ignore"], "the mark above is only for its own line");
+  assert.notEqual(add("php", "a.php", ["#[Get('/')] // oopsdex:ignore", "eval($b);"], 1), null, "an attribute isn't a comment");
   assert.equal(add("python", "a.py", ["eval(x)"], 3), null, "no such line");
   assert.deepEqual(add("jsonc", "settings.json", ['"k": "v"'], 0), ['"k": "v" // oopsdex:ignore']);
 });

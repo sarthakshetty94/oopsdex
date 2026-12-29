@@ -698,12 +698,16 @@ function webPart(lines, line) {
   return part;
 }
 
+// A line with only a comment, and the mark in it.
+const MARK_ALONE = /^\s*(?:(?:\/\/|\/\*|\* |# |--|;+ |<!--|\{\{--|\{\/\*|<%#).*|[^\w\s)\]},]*)oopsdex:ignore/;
+
 // ignoreEdit returns the text to add so that check leaves a line out: { line, character,
 // text }, or null if there is no safe way. lines are the lines of the file, line counts
-// from 0. internal/project/code.go accepts the mark anywhere on the line or the line above.
+// from 0. internal/project/code.go accepts the mark on the line, or in a comment alone on the
+// line above.
 function ignoreEdit({ languageId, fileName, lines, line, eol = "\n" }) {
   const text = lines[line];
-  if (typeof text !== "string" || text.includes(MARK) || (line > 0 && String(lines[line - 1]).includes(MARK))) {
+  if (typeof text !== "string" || text.includes(MARK) || (line > 0 && MARK_ALONE.test(lines[line - 1]))) {
     return null;
   }
   let style = commentStyle(languageId, fileName);
