@@ -60,6 +60,9 @@ var (
 	partOfWord = regexp.MustCompile(`[a-z0-9]+`)
 	wholeWord  = regexp.MustCompile(`[a-z0-9_.]*[a-z0-9]`)
 	escaped    = regexp.MustCompile(`\\.`) // like \d in a pattern
+
+	// A number like 12 is in many texts by chance. One like 404 says more.
+	shortNumber = regexp.MustCompile(`^\d\d$`)
 )
 
 // wordsOf returns the words of a text, each one once: "java.lang.NullPointerException" is
@@ -70,7 +73,7 @@ func wordsOf(text string) []string {
 	var words []string
 	seen := map[string]bool{}
 	for _, word := range all {
-		if len(word) < 2 || common[word] {
+		if len(word) < 2 || common[word] || shortNumber.MatchString(word) {
 			continue
 		}
 		if len(word) > 4 {
@@ -165,20 +168,10 @@ func similar(lines []string, entries []handbook.Entry) []*handbook.Entry {
 		}
 		for e := range entries {
 			score := 0.0
-			shared := 0         // words of the line that the entry also has
-			rareShared := false // one of them is in few entries, like "deadlock"
 			for i, word := range words {
-				if weights[e][word] > 0 {
-					shared++
-					rareShared = rareShared || count[word]*50 <= len(entries)
-				}
 				score += weights[e][word] * sure[i] * rare(word)
 			}
-			// One shared word that is everywhere is a coincidence, not a
-			// likeness: a healthy line and an entry about nginx can both
-			// say "12". One rare word on its own is enough, as in a
-			// search for "TS2307" or "cors".
-			if total > 0 && (shared >= 2 || rareShared) {
+			if total > 0 {
 				best[e] = max(best[e], score/total)
 			}
 		}

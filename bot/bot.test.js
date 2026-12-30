@@ -99,7 +99,7 @@ test("sees an error that was pasted without a word like \"error\"", () => {
     "GET /missing 404 Not Found",
     'cache key "posts" not found',
     'Class "App\\Models\\Post" loaded',
-    // Healthy mentions of errors: none happened, or only a name like error_log.
+    // Healthy mentions of errors: none happened, or only the name of a log.
     "Tests: 0 failed, 12 passed, 0 errors",
     "no errors found",
     "No error: all checks passed",
@@ -112,11 +112,13 @@ test("sees an error that was pasted without a word like \"error\"", () => {
     "0 errors, but one Error: connection refused",
     "fatal_error: the worker died",
     "error_log: PHP Fatal error: out of memory",
+    "code: INTERNAL_SERVER_ERROR",
+    "CURLE_SSL_CONNECT_ERROR",
+    "0:0  error  Parsing error: Unexpected token",
   ]) assert.deepEqual(unknown(line), [line]);
-  // One shared word that is everywhere is a coincidence: a healthy line
-  // shares "12" with an entry about nginx.
-  assert.deepEqual(similar("nginx"), []);
+  // The number 12 is also in an entry about nginx, but that is only chance.
   assert.deepEqual(similar("Tests: 0 failed, 12 passed, 0 errors"), []);
+  for (const word of ["docker", "nginx", "laravel", "react"]) assert.notDeepEqual(similar(word), [], word);
 });
 
 // These tests look at all searches together, so a new entry in the handbook can't break them.

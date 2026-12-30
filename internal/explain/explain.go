@@ -204,25 +204,24 @@ var errorWords = [][]byte{
 // found" would be too much: healthy logs say that too.
 var missingClass = regexp.MustCompile(`Class \S+ not found`)
 
-// healthyError is a mention of errors that says there are none, or only names
-// a thing, like error_log: a healthy line, not an error. Only the word itself
-// goes, so "fatal_error: ..." still has its "fatal".
-var (
-	noErrors  = regexp.MustCompile(`(?i)\b(?:0|no|zero)\s+errors?\b`)
-	errorName = regexp.MustCompile(`(?i)(?:[a-z0-9_.-]*errors?(?:_[a-z0-9_]+|\.log\b)|[a-z0-9]+_errors?\b|errorlog\b)`)
-	errorWord = regexp.MustCompile(`(?i)errors?`)
-)
+// healthy finds text that has the word "error", but says nothing about one: "0 errors", or the
+// name of a log, like error_log or php_errors.log.
+var healthy = regexp.MustCompile(`(?i)\b(?:(?:0|zero)\s+errors|no\s+errors?|[a-z0-9_-]*errors?[._]log)\b`)
 
 // looksLikeError has a copy for the Discord bot and the website in bot/search.js.
 func looksLikeError(line []byte) bool {
-	line = noErrors.ReplaceAll(line, []byte(" "))
-	line = errorName.ReplaceAllFunc(line, func(name []byte) []byte {
-		return errorWord.ReplaceAll(name, []byte(" "))
-	})
+	if !hasErrorWord(line) {
+		return missingClass.Match(line)
+	}
+	// Most lines have none of the words, so the slower search is only for the others.
+	return hasErrorWord(healthy.ReplaceAll(line, []byte(" "))) || missingClass.Match(line)
+}
+
+func hasErrorWord(line []byte) bool {
 	for _, w := range errorWords {
 		if bytes.Contains(line, w) {
 			return true
 		}
 	}
-	return missingClass.Match(line)
+	return false
 }

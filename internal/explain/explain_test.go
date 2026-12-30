@@ -113,8 +113,8 @@ func TestLogHidesSecretsInFindingsAndUnknown(t *testing.T) {
 	}
 }
 
-// A line that says there are no errors, or only names a thing like error_log,
-// is healthy. bot/bot.test.js has the same lines.
+// A line that says there are no errors, or only names a log like error_log, is healthy.
+// bot/bot.test.js has the same lines.
 func TestLogHealthyErrorMentions(t *testing.T) {
 	for line, want := range map[string]bool{
 		`Tests: 0 failed, 12 passed, 0 errors`:        false,
@@ -127,6 +127,9 @@ func TestLogHealthyErrorMentions(t *testing.T) {
 		`0 errors, but one Error: connection refused`: true,
 		`fatal_error: the worker died`:                true,
 		`error_log: PHP Fatal error: out of memory`:   true,
+		`code: INTERNAL_SERVER_ERROR`:                 true,
+		`CURLE_SSL_CONNECT_ERROR`:                     true,
+		`0:0  error  Parsing error: Unexpected token`: true,
 	} {
 		report, err := Log(strings.NewReader(line), nil)
 		if err != nil {
