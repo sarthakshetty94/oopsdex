@@ -6,6 +6,8 @@ set -euo pipefail
 
 version=${1:?give the version, like v0.1.0}
 cd "$(dirname "$0")/.."
+GOTOOLCHAIN=$(sed -n 's/^toolchain //p' go.mod)
+export GOTOOLCHAIN
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -54,6 +56,7 @@ jq -n --arg version "${version#v}" '{
   },
   tools: [
     { name: "explain_error", description: "Explains an error message, the output of a command, or a log file, with the cause and the fix." },
+    { name: "find_cause", description: "Reads a whole CI log, build output or server log, and finds the first real error: the one that made the rest fail." },
     { name: "search_handbook", description: "Finds errors, security checks and services in the handbook with a few words." },
     { name: "get_entry", description: "Returns one entry of the handbook: the cause and the fix, or the risk and the fix." },
     { name: "check_project", description: "Finds possible security problems in the code of the project, with file, line, risk and fix." },
@@ -64,6 +67,7 @@ jq -n --arg version "${version#v}" '{
 }' > "$work/manifest.json"
 
 rm -f dist/oopsdex.mcpb
-(cd "$work" && zip -qr -X "$OLDPWD/dist/oopsdex.mcpb" manifest.json icon.png server)
+# With the time of the commit instead of now, so that everybody gets the same file.
+go run ./scripts/pack dist/oopsdex.mcpb "$work" "$(git log -1 --format=%ct)"
 (cd dist && sha256sum oopsdex.mcpb >> checksums.txt)
 echo "dist/oopsdex.mcpb: $(du -h dist/oopsdex.mcpb | cut -f1)"

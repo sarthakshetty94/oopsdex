@@ -18,7 +18,7 @@ func printReports(w io.Writer, sources []source) {
 			if i > 0 {
 				fmt.Fprintln(w)
 			}
-			fmt.Fprintf(w, "=== %s ===\n\n", s.name)
+			fmt.Fprintf(w, "=== %s ===\n\n", printable(s.name))
 		}
 		printReport(w, s.report)
 	}
@@ -45,6 +45,7 @@ func printReportIn(w io.Writer, r explain.Report, lines bool) {
 		printBody(w, f.Entry)
 	}
 	if len(r.Findings) > 0 {
+		printOthers(w, r, lines)
 		return
 	}
 
@@ -60,13 +61,7 @@ func printReportIn(w io.Writer, r explain.Report, lines bool) {
 		fmt.Fprintln(w, "No known error found. These lines look like errors, but they aren't in the handbook yet:")
 	}
 	fmt.Fprintln(w)
-	for _, u := range r.Unknown {
-		if lines {
-			fmt.Fprintf(w, "   line %s: %s\n", thousands(u.Line), u.Text)
-		} else {
-			fmt.Fprintf(w, "   %s\n", u.Text)
-		}
-	}
+	printUnknown(w, r.Unknown, lines)
 	if len(r.Similar) > 0 {
 		if len(r.Unknown) > 0 {
 			fmt.Fprintln(w)
@@ -78,6 +73,36 @@ func printReportIn(w io.Writer, r explain.Report, lines bool) {
 	}
 	fmt.Fprintf(w, "\nSolved a new one? Help the next developer by adding it: %s\n", handbook.NewEntryURL)
 	fmt.Fprintln(w, "(Remove passwords, keys and personal data before you share an error.)")
+}
+
+func printUnknown(w io.Writer, list []explain.Unknown, lines bool) {
+	for _, u := range list {
+		if lines {
+			fmt.Fprintf(w, "   line %s: %s\n", thousands(u.Line), u.Text)
+		} else {
+			fmt.Fprintf(w, "   %s\n", u.Text)
+		}
+	}
+}
+
+// printOthers says below the known errors that they weren't everything.
+func printOthers(w io.Writer, r explain.Report, lines bool) {
+	if r.OtherCount == 0 {
+		return
+	}
+	fmt.Fprintln(w)
+	dashboard.Rule(w)
+	if r.OtherCount == 1 {
+		fmt.Fprintln(w, "1 more line looks like an error, but it isn't in the handbook yet:")
+	} else {
+		newest := ""
+		if r.OtherCount > len(r.Others) {
+			newest = ". The newest"
+		}
+		fmt.Fprintf(w, "%s more lines look like errors, but they aren't in the handbook yet%s:\n", thousands(r.OtherCount), newest)
+	}
+	fmt.Fprintln(w)
+	printUnknown(w, r.Others, lines)
 }
 
 // printFollowed explains an error the first time, and then only counts it.
@@ -107,7 +132,7 @@ func printEntry(w io.Writer, e *handbook.Entry) {
 }
 
 func printBody(w io.Writer, e *handbook.Entry) {
-	printSections(w, "Cause", e.Cause, e.Fix, e.Links)
+	printSections(w, "Cause", e.Cause, handbook.WithLabels(e.Fix, e.Tests), e.Links)
 }
 
 func printSections(w io.Writer, name, text, fix string, links []string) {
@@ -137,24 +162,38 @@ func printIndented(w io.Writer, text string) {
 			fmt.Fprintln(w)
 			continue
 		}
-		fmt.Fprintf(w, "     %s\n", line)
+		// In Markdown, two spaces at the end start a new line. Here it is one already.
+		fmt.Fprintf(w, "     %s\n", strings.TrimRight(line, " "))
 	}
 }
 
 // jsonFinding is the --json format. Other tools depend on it: add fields
 // freely, but don't rename or remove any.
 type jsonFinding struct {
-	File      string   `json:"file,omitempty"`
-	ID        string   `json:"id"`
-	Title     string   `json:"title"`
-	Text      string   `json:"text"`
-	FirstLine int      `json:"first_line"`
-	LastLine  int      `json:"last_line"`
-	Count     int      `json:"count"`
-	Cause     string   `json:"cause"`
-	Fix       string   `json:"fix"`
-	Links     []string `json:"links,omitempty"`
-	Page      string   `json:"page,omitempty"` // only in the MCP tools
+	File      string `json:"file,omitempty"`
+	ID        string `json:"id"`
+	Title     string `json:"title"`
+	Text      string `json:"text"`
+	FirstLine int    `json:"first_line"`
+	LastLine  int    `json:"last_line"`
+	Count     int    `json:"count"`
+	Cause     string `json:"cause"`
+	Fix       string `json:"fix"`
+
+	// The steps of the fix that ran on a real app. Without any, it is [].
+	Tests []handbook.Test `json:"tests"`
+
+	Links []string `json:"links,omitempty"`
+	Page  string   `json:"page,omitempty"` // only in the MCP tools
+
+	// Lines of this log that look like errors too, but aren't known. Only the first finding of
+	// each log has them: at most three, the newest ones.
+	Others []jsonLine `json:"other_errors,omitempty"`
+}
+
+type jsonLine struct {
+	Line int    `json:"line"`
+	Text string `json:"text"`
 }
 
 func printJSON(w io.Writer, sources []source) error {
@@ -167,11 +206,18 @@ func printJSON(w io.Writer, sources []source) error {
 func findingsJSON(sources []source) []jsonFinding {
 	list := []jsonFinding{} // so that nothing found prints [], not null
 	for _, s := range sources {
-		for _, f := range s.report.Findings {
+		for i, f := range s.report.Findings {
+			var others []jsonLine
+			if i == 0 {
+				for _, u := range s.report.Others {
+					others = append(others, jsonLine{u.Line, u.Text})
+				}
+			}
 			list = append(list, jsonFinding{
 				File: s.name, ID: f.Entry.ID, Title: f.Entry.Title, Text: f.Text,
 				FirstLine: f.FirstLine, LastLine: f.LastLine, Count: f.Count,
-				Cause: f.Entry.Cause, Fix: f.Entry.Fix, Links: f.Entry.Links,
+				Cause: f.Entry.Cause, Fix: f.Entry.Fix, Tests: f.Entry.Tests, Links: f.Entry.Links,
+				Others: others,
 			})
 		}
 	}
@@ -180,20 +226,21 @@ func findingsJSON(sources []source) []jsonFinding {
 
 // jsonShow is the --json format of show: one handbook entry. Kind says which
 // fields it has: an error has cause and fix, a security check risk and fix,
-// a service about and hosts. Other tools depend on it: add fields freely,
-// but don't rename or remove any.
+// a service about and hosts. An error and a security check also have tests, like jsonFinding.
+// Other tools depend on it: add fields freely, but don't rename or remove any.
 type jsonShow struct {
-	ID      string   `json:"id"`
-	Kind    string   `json:"kind"` // "error", "security" or "service"
-	Title   string   `json:"title"`
-	Cause   string   `json:"cause,omitempty"`
-	Risk    string   `json:"risk,omitempty"`
-	About   string   `json:"about,omitempty"`
-	Fix     string   `json:"fix,omitempty"`
-	Hosts   []string `json:"hosts,omitempty"`
-	Warning string   `json:"warning,omitempty"`
-	Shared  bool     `json:"shared,omitempty"`
-	Links   []string `json:"links,omitempty"`
+	ID      string          `json:"id"`
+	Kind    string          `json:"kind"` // "error", "security" or "service"
+	Title   string          `json:"title"`
+	Cause   string          `json:"cause,omitempty"`
+	Risk    string          `json:"risk,omitempty"`
+	About   string          `json:"about,omitempty"`
+	Fix     string          `json:"fix,omitempty"`
+	Tests   []handbook.Test `json:"tests,omitzero"`
+	Hosts   []string        `json:"hosts,omitempty"`
+	Warning string          `json:"warning,omitempty"`
+	Shared  bool            `json:"shared,omitempty"`
+	Links   []string        `json:"links,omitempty"`
 }
 
 func printHandbookJSON(w io.Writer, entry any) error {

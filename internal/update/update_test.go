@@ -1,6 +1,8 @@
 package update
 
 import (
+	"crypto/sha256"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -36,7 +38,6 @@ func TestCompare(t *testing.T) {
 }
 
 func TestCommand(t *testing.T) {
-	const latest = "https://github.com/ultradevx/oopsdex/releases/latest/download/"
 	for _, tt := range []struct {
 		name string
 		p    Program
@@ -45,19 +46,109 @@ func TestCommand(t *testing.T) {
 		{"built by Go", Program{System: "windows", Processor: "amd64", Path: `C:\Users\Ana\go\bin\oopsdex.exe`},
 			"go install github.com/ultradevx/oopsdex@v0.6.0"},
 		{"Windows", Program{Release: true, System: "windows", Processor: "amd64", Path: `C:\Users\Ana Ali\oopsdex.exe`},
-			`curl.exe -fL -o "C:\Users\Ana Ali\oopsdex.exe" ` + latest + "oopsdex_windows_amd64.exe"},
+			"oopsdex update --install"},
 		{"macOS", Program{Release: true, System: "darwin", Processor: "arm64", Path: "/usr/local/bin/oopsdex"},
-			"curl -fL -o /tmp/oopsdex " + latest + "oopsdex_darwin_arm64 && sudo install /tmp/oopsdex /usr/local/bin/oopsdex"},
-		{"npm", Program{Release: true, System: "windows", Processor: "amd64", Path: `C:\Users\Ana\AppData\Roaming\npm\node_modules\oopsdex\node_modules\oopsdex-win32-x64\oopsdex.exe`},
+			`tmp=$(mktemp) && curl -fL -o "$tmp" https://github.com/ultradevx/oopsdex/releases/download/v0.6.0/oopsdex_darwin_arm64 && curl -fsL https://github.com/ultradevx/oopsdex/releases/download/v0.6.0/checksums.txt | sed -n "s|  oopsdex_darwin_arm64$|  $tmp|p" | shasum -a 256 -c && sudo install "$tmp" /usr/local/bin/oopsdex && rm "$tmp"`},
+		{"npm", Program{Release: true, System: "windows", Processor: "amd64", Path: `C:\Users\Ana\AppData\Roaming\npm\node_modules\oopsdex\node_modules\oopsdex-windows-x64\oopsdex.exe`},
 			"npm install -g oopsdex@latest"},
+		{"Arch Linux", Program{Release: true, System: "linux", Processor: "amd64", Path: "/usr/bin/oopsdex", AUR: true},
+			"yay -S oopsdex-bin"},
 		{"npx", Program{Release: true, System: "linux", Processor: "amd64", Path: "/home/ana/.npm/_npx/1f0c/node_modules/oopsdex-linux-x64/oopsdex"},
 			"npx oopsdex@latest"},
+		{"the Docker image", Program{Release: true, System: "linux", Processor: "arm64", Path: "/oopsdex"},
+			"docker pull ghcr.io/ultradevx/oopsdex"},
+		{"a package of Debian or Ubuntu", Program{Release: true, System: "linux", Processor: "arm64", Path: "/usr/bin/oopsdex", Package: "deb"},
+			`tmp=$(mktemp) && curl -fL -o "$tmp" https://github.com/ultradevx/oopsdex/releases/download/v0.6.0/oopsdex_0.6.0_arm64.deb && curl -fsL https://github.com/ultradevx/oopsdex/releases/download/v0.6.0/checksums.txt | sed -n "s|  oopsdex_0.6.0_arm64.deb$|  $tmp|p" | sha256sum -c && sudo dpkg -i "$tmp" && rm "$tmp"`},
+		{"a package of Fedora", Program{Release: true, System: "linux", Processor: "amd64", Path: "/usr/bin/oopsdex", Package: "rpm"},
+			`tmp=$(mktemp -d)/oopsdex.rpm && curl -fL -o "$tmp" https://github.com/ultradevx/oopsdex/releases/download/v0.6.0/oopsdex-0.6.0-1.x86_64.rpm && curl -fsL https://github.com/ultradevx/oopsdex/releases/download/v0.6.0/checksums.txt | sed -n "s|  oopsdex-0.6.0-1.x86_64.rpm$|  $tmp|p" | sha256sum -c && sudo dnf install "$tmp" && rm "$tmp"`},
+		{"Nix", Program{Release: true, System: "linux", Processor: "amd64", Path: "/nix/store/2v84wigkyg08h7lhgfh53nnjz9a71jsa-oopsdex-nix-20261229-48ead7e/bin/oopsdex"},
+			"nix profile upgrade oopsdex"},
+		{"Homebrew", Program{Release: true, System: "darwin", Processor: "arm64", Path: "/opt/homebrew/Cellar/oopsdex/0.24.0/bin/oopsdex"},
+			"brew upgrade oopsdex"},
+		{"Scoop", Program{Release: true, System: "windows", Processor: "arm64", Path: `C:\Users\Ana\scoop\apps\oopsdex\0.23.0\oopsdex.exe`},
+			"scoop update oopsdex"},
+		{"Scoop for everybody", Program{Release: true, System: "windows", Processor: "amd64", Path: `D:\Tools\apps\oopsdex\current\oopsdex.exe`},
+			"scoop update oopsdex"},
+		{"a folder that only looks like Scoop", Program{Release: true, System: "windows", Processor: "amd64", Path: `C:\apps\oopsdex\oopsdex.exe`},
+			"oopsdex update --install"},
+		{"winget", Program{Release: true, System: "windows", Processor: "amd64", Path: `C:\Users\Ana\AppData\Local\Microsoft\WinGet\Packages\ultradevx.oopsdex_Microsoft.Winget.Source_8wekyb3d8bbwe\oopsdex.exe`},
+			"winget upgrade ultradevx.oopsdex"},
+		{"the link of winget", Program{Release: true, System: "windows", Processor: "arm64", Path: `C:\Program Files\WinGet\Links\oopsdex.exe`},
+			"winget upgrade ultradevx.oopsdex"},
 		{"strange folder", Program{Release: true, System: "linux", Processor: "amd64", Path: "/home/ana/it's mine/oopsdex"},
-			"curl -fL -o /tmp/oopsdex " + latest + `oopsdex_linux_amd64 && sudo install /tmp/oopsdex '/home/ana/it'\''s mine/oopsdex'`},
+			`tmp=$(mktemp) && curl -fL -o "$tmp" https://github.com/ultradevx/oopsdex/releases/download/v0.6.0/oopsdex_linux_amd64 && curl -fsL https://github.com/ultradevx/oopsdex/releases/download/v0.6.0/checksums.txt | sed -n "s|  oopsdex_linux_amd64$|  $tmp|p" | sha256sum -c && sudo install "$tmp" '/home/ana/it'\''s mine/oopsdex' && rm "$tmp"`},
 	} {
 		if got := tt.p.Command("v0.6.0"); got != tt.want {
 			t.Errorf("%s:\n got %s\nwant %s", tt.name, got, tt.want)
 		}
+	}
+}
+
+// TestCommandInShells runs the command with a curl that gives a new program and its checksum, and
+// with a sudo that needs no password. Only the right file may take the place of the old program.
+func TestCommandInShells(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("needs sh")
+	}
+	const file = "oopsdex_linux_amd64"
+	sum := fmt.Sprintf("%x", sha256.Sum256([]byte("new\n")))
+	tools, temp := t.TempDir(), t.TempDir()
+	for name, text := range map[string]string{
+		// "-fL -o <file> <address>" downloads the program, and "-fsL <address>" prints checksums.txt.
+		"curl": `#!/bin/sh
+case $1 in
+-fL) [ "$DOWNLOAD" ] || exit 22; echo "$DOWNLOAD" >"$3" ;;
+*) [ "$SUMS" ] || exit 22; echo "$SUMS" ;;
+esac
+`,
+		"sudo": "#!/bin/sh\nexec \"$@\"\n",
+	} {
+		if err := os.WriteFile(filepath.Join(tools, name), []byte(text), 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	t.Setenv("PATH", tools+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("TMPDIR", temp)
+	failed := 0
+	for _, shell := range []string{"sh", "bash", "zsh"} {
+		if _, err := exec.LookPath(shell); err != nil {
+			continue
+		}
+		place := filepath.Join(t.TempDir(), "it's mine", "oopsdex")
+		if err := os.Mkdir(filepath.Dir(place), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(place, []byte("old\n"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		command := Program{Release: true, System: runtime.GOOS, Processor: "amd64", Path: place}.Command("v0.6.0")
+		file := strings.Replace(file, "linux", runtime.GOOS, 1)
+		other := strings.Repeat("0", 64) + "  " + file + ".exe\n"
+		for _, tt := range []struct{ name, download, sums, want string }{
+			{"no internet", "", "", "old\n"},
+			{"no checksums.txt", "new", "", "old\n"},
+			{"a changed download", "bad", other + sum + "  " + file, "old\n"},
+			{"no checksum for the file", "new", other, "old\n"},
+			{"a checksum of another file", "new", sum + "  other_" + file + "x", "old\n"},
+			{"a page in place of checksums.txt", "new", "<html>", "old\n"},
+			{"the right file", "new", other + sum + "  " + file, "new\n"},
+		} {
+			t.Setenv("DOWNLOAD", tt.download)
+			t.Setenv("SUMS", tt.sums)
+			out, err := exec.Command(shell, "-c", command).CombinedOutput()
+			if data, _ := os.ReadFile(place); string(data) != tt.want || (err == nil) != (tt.want == "new\n") {
+				t.Errorf("%s: %s: the program is %q (%v)\n%s", shell, tt.name, data, err, out)
+			}
+			if tt.want == "old\n" {
+				failed++
+			}
+		}
+		if info, err := os.Stat(place); err != nil || info.Mode().Perm() != 0o755 {
+			t.Errorf("%s: the program can't be started: %v %v", shell, info, err)
+		}
+	}
+	if left, _ := filepath.Glob(filepath.Join(temp, "*")); len(left) > failed {
+		t.Errorf("only a failed download may leave its file: %v", left)
 	}
 }
 
@@ -67,7 +158,7 @@ func TestQuote(t *testing.T) {
 		t.Skip("needs sh")
 	}
 	for _, path := range []string{"/usr/local/bin/oopsdex", "/a b/$HOME/`id`/x", `/it's "mine"; echo no`} {
-		out, err := exec.Command("sh", "-c", "printf %s "+quote(path)).Output()
+		out, err := exec.Command("sh", "-c", "printf %s "+Quote(path)).Output()
 		if err != nil || string(out) != path {
 			t.Errorf("the shell reads %q as %q (%v)", path, out, err)
 		}

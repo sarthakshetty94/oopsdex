@@ -7,12 +7,15 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 
+	"github.com/ultradevx/oopsdex/internal/cause"
 	"github.com/ultradevx/oopsdex/internal/check"
 	"github.com/ultradevx/oopsdex/internal/explain"
 	"github.com/ultradevx/oopsdex/internal/handbook"
@@ -27,7 +30,9 @@ import (
 const website = "https://oopsdex.ultradevx.dev/"
 
 const mcpInstructions = `Oopsdex is a handbook of errors and security problems, written and reviewed by developers.
-- When a command, a build, a test or an app fails, call explain_error with the error message or the end of the output, before you guess a fix. Developers reviewed its fixes, and tested many of them on a real app.
+- When a command, a build, a test or an app fails, call explain_error with the error message or the end of the output, before you guess a fix. Developers reviewed its fixes.
+- When the log is long, like a whole CI log, build output or server log, call find_cause first. It names the first real error, the one that made the rest fail.
+- In a fix, a line with "✓ " says that the step above it fixed the problem on a real app, when and with which versions. "A part of this fix ran" is about the whole fix: nobody wrote down which steps. A line with "○ " says that nobody tested it there yet: it comes from experience or the official docs.
 - To find an entry by a few words, call search_handbook. Then get_entry gives the whole entry.
 - Before a commit or a review, call check_project for possible security problems, like SQL injection or passwords in the code. Each result is possible, not certain: look at the line before you change it.
 - Before a release, and after packages were added or updated, call check_packages for known security problems in the installed packages. It is the only tool that uses the internet: it sends the names and versions of the public packages to OSV.dev, and for PHP to Packagist. Say that to the user before the first call.
@@ -36,7 +41,7 @@ const mcpInstructions = `Oopsdex is a handbook of errors and security problems, 
 // runMCP lets AI tools use the handbook through the Model Context Protocol. It only reads, and
 // only files in the folder of the project: the one it gets, or the one where it starts. Only
 // check_packages uses the internet.
-func runMCP(args []string, version string, entries []handbook.Entry, checks []handbook.Check, services []handbook.Service, advisories packages.Sources, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
+func runMCP(args []string, version string, book fs.FS, entries []handbook.Entry, checks []handbook.Check, services []handbook.Service, advisories packages.Sources, stdin io.Reader, stdout, stderr io.Writer) (int, error) {
 	root, err := projectFolder("mcp", args)
 	if err != nil {
 		return 0, err
@@ -58,13 +63,18 @@ func runMCP(args []string, version string, entries []handbook.Entry, checks []ha
 	if f, ok := stdin.(*os.File); ok && isTerminal(f) {
 		fmt.Fprintln(stderr, "This is for AI tools like Claude Code, Codex, Cursor or VS Code. Add it to their settings, the README says how. Ctrl+C ends it.")
 	}
-	t := mcpTools{root: root, entries: entries, checks: checks, services: services, advisories: advisories}
+	know, err := cause.Load(book)
+	if err != nil {
+		return 0, err
+	}
+	t := mcpTools{root: root, know: know, entries: entries, checks: checks, services: services, advisories: advisories}
 	server := mcp.Server{Name: "oopsdex", Version: version, Instructions: mcpInstructions, Tools: t.list()}
 	return exitOK, server.Serve(stdin, stdout)
 }
 
 type mcpTools struct {
-	root       string // the tools only read files in this folder
+	root       string           // the tools only read files in this folder
+	know       *cause.Knowledge // for find_cause
 	entries    []handbook.Entry
 	checks     []handbook.Check
 	services   []handbook.Service
@@ -97,9 +107,23 @@ func (t mcpTools) list() []mcp.Tool {
 			Call:     t.explain,
 		},
 		{
+			Name:  "find_cause",
+			Title: "Find the first real error in a log",
+			Description: "Reads a whole log and returns the first real error: the one that made the rest fail. In a long log, the last lines are often only a result of it, like \"Process completed with exit code 1\". " +
+				"Use it for a whole CI log, build output or server log, before you read the log yourself. Give text or file (a log in the project). Give all of it, not only the end: it can have any size. " +
+				"It returns the line with the whole message around it, the step that failed with its commands, the place in the user's own code, the names of the tests that failed, other errors in the same step, the lines that are only a result, the last lines until it failed, and the entry of the handbook if there is one. " +
+				"If sure is false, another line can be the cause too, so look at the other errors. If cause is null, nothing in the log failed. Secrets in the result are hidden.",
+			Input: schema(map[string]any{
+				"text": text("The whole log, as text."),
+				"file": text("A log file in the project, relative to its folder. Use this instead of text for long logs."),
+			}),
+			ReadOnly: true,
+			Call:     t.cause,
+		},
+		{
 			Name:  "redact",
 			Title: "Hide the secrets of a log",
-			Description: "Returns a log or the output of a command with its passwords, keys, tokens, private keys, email addresses, public IP addresses and user names in paths replaced, like [hidden], [email-1] or [ip-1]. " +
+			Description: "Returns a log or the output of a command with its passwords, keys, tokens, private keys, email addresses, public IP addresses, user names in paths, card numbers and IBANs replaced, like [hidden], [email-1] or [ip-1]. " +
 				"The same address gets the same name everywhere. Everything else stays, so the errors can still be explained. " +
 				"Use it before you put a log or output into an issue, a pull request, a chat or a message for others. Give text or file (a log in the project). " +
 				"It changes no file. It can miss secrets that it doesn't know, so look at the result before you share it.",
@@ -194,6 +218,25 @@ func (t mcpTools) inside(given string) (string, error) {
 	return real, nil
 }
 
+// open opens a log in the project. Only a normal file: nothing may ever come out of a pipe,
+// and then the server would never answer again.
+func (t mcpTools) open(file string) (*os.File, error) {
+	path, err := t.inside(file)
+	if err != nil {
+		return nil, err
+	}
+	info, err := os.Stat(path)
+	switch {
+	case err != nil:
+		return nil, err
+	case info.IsDir():
+		return nil, fmt.Errorf("%s is a folder. Give a log file", file)
+	case !info.Mode().IsRegular():
+		return nil, fmt.Errorf("%s isn't a normal file. Give a log file", file)
+	}
+	return os.Open(path)
+}
+
 func (t mcpTools) explain(data json.RawMessage) mcp.Result {
 	var a struct{ Text, File string }
 	if err := arguments(data, &a); err != nil {
@@ -232,23 +275,40 @@ func (t mcpTools) read(text, file string) (explain.Report, string, error) {
 		report, err := explain.Text(text, t.entries)
 		return report, "", err
 	}
-	path, err := t.inside(file)
-	if err != nil {
-		return explain.Report{}, "", err
-	}
-	f, err := os.Open(path)
+	f, err := t.open(file)
 	if err != nil {
 		return explain.Report{}, "", err
 	}
 	defer f.Close()
-	if info, err := f.Stat(); err == nil && info.IsDir() {
-		return explain.Report{}, "", fmt.Errorf("%s is a folder. Give a log file", file)
-	}
 	report, err := explain.Log(f, t.entries)
 	if errors.Is(err, logs.ErrDamaged) {
 		err = fmt.Errorf("%s: %w", file, err)
 	}
 	return report, file, err
+}
+
+func (t mcpTools) cause(data json.RawMessage) mcp.Result {
+	var a struct{ Text, File string }
+	if err := arguments(data, &a); err != nil {
+		return mcp.Failed("%v", err)
+	}
+	if (a.Text == "") == (a.File == "") {
+		return mcp.Failed("Give either text (the whole log) or file (a log in the project).")
+	}
+	var in io.Reader = strings.NewReader(a.Text)
+	if a.File != "" {
+		f, err := t.open(a.File)
+		if err != nil {
+			return mcp.Failed("%v", err)
+		}
+		defer f.Close()
+		in = f
+	}
+	report, err := cause.Log(in, t.know, t.entries, t.checks)
+	if err != nil {
+		return mcp.Failed("%v", err)
+	}
+	return mcp.Result{Text: aiCause(report), Structured: causeJSON(report)}
 }
 
 // maxRedacted is how much of a clean log the tool redact returns. More doesn't fit in an issue
@@ -265,18 +325,11 @@ func (t mcpTools) redact(data json.RawMessage) mcp.Result {
 	}
 	var in io.Reader = strings.NewReader(a.Text)
 	if a.File != "" {
-		path, err := t.inside(a.File)
-		if err != nil {
-			return mcp.Failed("%v", err)
-		}
-		f, err := os.Open(path)
+		f, err := t.open(a.File)
 		if err != nil {
 			return mcp.Failed("%v", err)
 		}
 		defer f.Close()
-		if info, err := f.Stat(); err == nil && info.IsDir() {
-			return mcp.Failed("%s is a folder. Give a log file", a.File)
-		}
 		in = f
 	}
 	r := redact.New(t.checks)
@@ -290,7 +343,7 @@ func (t mcpTools) redact(data json.RawMessage) mcp.Result {
 	if out.cut {
 		more := "oopsdex redact <file> --output safe.log"
 		if a.File != "" {
-			more = "oopsdex redact " + a.File + " --output safe.log"
+			more = "oopsdex redact " + quoteArg(a.File, runtime.GOOS) + " --output safe.log"
 		}
 		text += "\n[The log is longer. This is its first part. For all of it, run: " + more + "]"
 	}
@@ -497,7 +550,7 @@ func (t mcpTools) packages(data json.RawMessage) mcp.Result {
 		return mcp.Failed("%v", err)
 	}
 	var out bytes.Buffer
-	printPackageList(&out, list)
+	printPackageList(&out, list, "")
 	printPackages(&out, list, results, "the structured result has all")
 	if len(list.Unread) > 0 { // a problem could be in there
 		fmt.Fprintf(&out, "\nOopsdex %v. It wasn't checked.\n", unreadLists(list))

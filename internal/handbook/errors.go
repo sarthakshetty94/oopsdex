@@ -20,6 +20,7 @@ type Entry struct {
 	Links    []string
 	Cause    string
 	Fix      string
+	Tests    []Test // what ran on a real app, see Current
 }
 
 var errorFormat = format{
@@ -28,9 +29,23 @@ var errorFormat = format{
 	sections: []string{"Cause", "Fix"},
 }
 
+// templateTitle is the title in _template.md, which contributors must replace.
+const templateTitle = "Say in a few words what is wrong"
+
 // LoadErrors reads every entry in handbook/errors/.
 func LoadErrors(files fs.FS) ([]Entry, error) {
-	return load(files, "handbook/errors", Parse)
+	tests, err := loadTests(files)
+	if err != nil {
+		return nil, err
+	}
+	return load(files, "handbook/errors", func(id, text string) (Entry, error) {
+		e, err := Parse(id, text)
+		e.Tests = Current(e.Fix, tests[id])
+		if err == nil && e.Title == templateTitle {
+			err = errors.New("the title is still the text from _template.md; say in a few words what is wrong")
+		}
+		return e, err
+	})
 }
 
 // Parse reads one error entry.

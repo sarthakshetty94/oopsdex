@@ -1,16 +1,23 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
 	"encoding/xml"
 	"fmt"
 	"html"
+	"image/png"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
+	"testing/fstest"
+
+	"github.com/ultradevx/oopsdex/internal/handbook"
 )
 
 const testURL = "https://example.com/oopsdex/"
@@ -104,6 +111,101 @@ func TestEntries(t *testing.T) {
 	}
 }
 
+// TestExampleLinks checks that every security check links its example files, and that they exist.
+func TestExampleLinks(t *testing.T) {
+	const start = `<a href="https://github.com/ultradevx/oopsdex/blob/main/`
+	s, files := buildSite(t)
+	for _, c := range s.Checks {
+		page := string(files[c.Path+"/index.html"])
+		if len(c.Examples) == 0 {
+			t.Errorf("%s has no example. Add a file to examples/%s", c.Path, path.Dir(c.Path))
+		}
+		for _, file := range c.Examples {
+			if !strings.Contains(page, start+"examples/security/"+file+`">`+c.ExampleName(file)+"</a>") {
+				t.Errorf("%s doesn't link to its example %s", c.Path, file)
+			}
+			if _, err := fs.Stat(s.files, "examples/security/"+file); err != nil {
+				t.Error(err)
+			}
+		}
+	}
+	for _, e := range s.Errors {
+		if strings.Contains(string(files[e.Path+"/index.html"]), "examples/security/") {
+			t.Errorf("%s is an error, and errors have no example file", e.Path)
+		}
+	}
+	names := func(id string) (names []string) {
+		for _, c := range s.Checks {
+			if c.Path == id {
+				for _, file := range c.Examples {
+					names = append(names, c.ExampleName(file))
+				}
+			}
+		}
+		return names
+	}
+	if got := names("security/python/sql-injection"); !slices.Contains(got, "sql-injection.py") || !slices.Contains(got, "sql-injection.fastapi.py") {
+		t.Errorf("a check with two examples links %q", got)
+	}
+	if got := names("security/php/laravel/debug-mode-on"); !slices.Equal(got, []string{"config/app.php"}) {
+		t.Errorf("a check for a special file name links %q", got)
+	}
+}
+
+// TestSearchData checks what search engines read about the entries, on every page of one.
+func TestSearchData(t *testing.T) {
+	const start, end = `<script type="application/ld+json">`, "</script>"
+	type item struct {
+		Type     string `json:"@type"`
+		Position int
+		Name     string
+		Item     string
+	}
+	s, files := buildSite(t)
+	for name, data := range files {
+		_, rest, ok := strings.Cut(string(data), start)
+		if path.Ext(name) != ".html" || !ok || name == "index.html" { // TestSearchEngines looks at the home page
+			continue
+		}
+		text, _, _ := strings.Cut(rest, end)
+		var got struct {
+			Context string `json:"@context"`
+			Graph   []struct {
+				item
+				Items                                         []item `json:"itemListElement"`
+				Headline, Description, URL, Image, InLanguage string
+			} `json:"@graph"`
+		}
+		if err := json.Unmarshal([]byte(text), &got); err != nil || got.Context != "https://schema.org" || len(got.Graph) != 2 {
+			t.Errorf("%s: %v in %s", name, err, text)
+			continue
+		}
+		crumbs, article := got.Graph[0].Items, got.Graph[1]
+		for i, c := range crumbs {
+			if c.Type != "ListItem" || c.Position != i+1 || c.Name == "" || !strings.HasPrefix(c.Item, testURL) {
+				t.Errorf("%s: part %d of the path is %+v", name, i+1, c)
+			}
+		}
+		page := testURL + strings.TrimSuffix(name, "index.html")
+		if last := crumbs[len(crumbs)-1]; last.Item != page || last.Name != article.Headline || article.URL != page || article.Description == "" {
+			t.Errorf("%s: the path ends with %+v, and the article is %+v", name, last, article)
+		}
+	}
+
+	for _, e := range append(append([]entry{}, s.Errors...), s.Checks...) {
+		if !strings.Contains(string(files[e.Path+"/index.html"]), start) {
+			t.Errorf("%s has no data for search engines", e.Path)
+		}
+	}
+	page := string(files["errors/php/laravel/missing-app-key/index.html"])
+	for _, want := range []string{`"BreadcrumbList"`, `"TechArticle"`, `"headline":"Laravel has no application key"`,
+		`"item":"https://example.com/oopsdex/errors/#php/laravel","name":"Laravel","position":3`} {
+		if !strings.Contains(strings.ReplaceAll(page, `\/`, "/"), want) {
+			t.Errorf("the page of the missing key has no %s", want)
+		}
+	}
+}
+
 // checkTags checks that every tag is closed in the right order.
 func checkTags(t *testing.T, name, html string) {
 	t.Helper()
@@ -144,6 +246,31 @@ func TestSitemap(t *testing.T) {
 	}
 }
 
+// TestSearchEngines checks that Google finds our logo, our name and the list of pages.
+func TestSearchEngines(t *testing.T) {
+	_, files := buildSite(t)
+	home := string(files["index.html"])
+	for _, name := range []string{"favicon.ico", "icon.png", "logo.svg", "apple-touch-icon.png"} {
+		if len(files[name]) == 0 || !strings.Contains(home, `href="./`+name+`"`) {
+			t.Errorf("%s is missing", name)
+		}
+	}
+	logo := testURL + "oopsdex-logo.png"
+	if !strings.Contains(strings.ReplaceAll(home, `\/`, "/"), `"@type": "WebSite", "name": "Oopsdex", "url": "`+testURL+`", "image": "`+logo+`"}`) {
+		t.Error("the home page doesn't say the name of the website and its logo")
+	}
+	if !strings.Contains(string(files["sitemap.xml"]), "<url><loc>"+testURL+"</loc><image:image><image:loc>"+logo+"</image:loc>") {
+		t.Error("the sitemap doesn't have the logo")
+	}
+	// Google shows small pictures blurry.
+	if c, err := png.DecodeConfig(bytes.NewReader(files["oopsdex-logo.png"])); err != nil || c.Width < 1200 || c.Width != c.Height {
+		t.Errorf("the big logo is %d x %d: %v", c.Width, c.Height, err)
+	}
+	if !strings.Contains(string(files["robots.txt"]), "Sitemap: "+testURL+"sitemap.xml\n") {
+		t.Errorf("robots.txt: %s", files["robots.txt"])
+	}
+}
+
 // TestSharedLinks checks what other websites show for a link to ours.
 func TestSharedLinks(t *testing.T) {
 	_, files := buildSite(t)
@@ -151,14 +278,20 @@ func TestSharedLinks(t *testing.T) {
 	for _, want := range []string{
 		`property="og:title" content="No application encryption key has been specified"`,
 		`property="og:url" content="` + testURL + `errors/php/laravel/missing-app-key/"`,
-		`property="og:image" content="` + testURL + `preview.png"`,
+		`property="og:image" content="` + testURL + `errors/php/laravel/missing-app-key/share.png"`,
+		`property="og:image:alt" content="Oopsie, a face with raised eyebrows, next to the words: `,
 	} {
 		if !strings.Contains(page, want) {
 			t.Errorf("the page has no %s", want)
 		}
 	}
-	if len(files["preview.png"]) == 0 {
-		t.Error("preview.png is missing")
+	for _, name := range []string{"preview.png", "errors/php/laravel/missing-app-key/share.png"} {
+		if len(files[name]) == 0 {
+			t.Errorf("%s is missing", name)
+		}
+	}
+	if !strings.Contains(string(files["index.html"]), `property="og:image" content="`+testURL+`preview.png"`) {
+		t.Error("the start page must keep the picture of the website")
 	}
 	if strings.Contains(string(files["404.html"]), "og:") {
 		t.Error("404.html must not look like a page to share")
@@ -193,6 +326,11 @@ func TestFileVersion(t *testing.T) {
 				t.Errorf("%s asks for %s without the version", name, file)
 			}
 		}
+	}
+
+	// The search goes through every list. A check for YAML has no patterns, but its list must be there.
+	if strings.Contains(string(files["search.json"]), ":null") {
+		t.Error("search.json has null in place of a list")
 	}
 
 	files["style.css"] = append(files["style.css"], "body { color: red }"...)
@@ -231,7 +369,7 @@ func TestLists(t *testing.T) {
 			}
 		}
 		for _, p := range []string{name + "/", entries[0].Path + "/"} {
-			if html := string(files[p+"index.html"]); !strings.Contains(html, name+`/" aria-current="page">`) || strings.Count(html, "aria-current") != 1 {
+			if html := string(files[p+"index.html"]); !strings.Contains(html, name+`/" aria-current="page">`) || strings.Count(html, `aria-current="page"`) != 1 {
 				t.Errorf("%s: the menu doesn't show that this page belongs to %s", p, name)
 			}
 		}
@@ -282,6 +420,10 @@ func TestDownloads(t *testing.T) {
 		if !strings.Contains(page, `href="`+newest+file+`"`) {
 			t.Errorf("there is no button for %s", file)
 		}
+	}
+	// Another user of the computer could take a fixed name in /tmp first.
+	if start := `tmp=$(mktemp) &amp;&amp; curl -fL -o &#34;$tmp&#34; `; strings.Count(page, start) != 4 || strings.Contains(page, "/tmp/") {
+		t.Error("the commands for macOS and Linux must download to a new file")
 	}
 	// page.js and style.css know the systems by their names.
 	for _, system := range systems {
@@ -372,6 +514,79 @@ func TestMarkdown(t *testing.T) {
 	}
 }
 
+// withTests is the repository with another handbook/tested.json.
+type withTests struct {
+	fs.FS
+	tests string
+}
+
+func (f withTests) Open(name string) (fs.File, error) {
+	if name == handbook.TestsFile {
+		return fstest.MapFS{name: {Data: []byte(f.tests)}}.Open(name)
+	}
+	return f.FS.Open(name)
+}
+
+// TestLabels checks what the pages say about the tests of a fix.
+func TestLabels(t *testing.T) {
+	const mixed, whole, none = "errors/js/node/openssl-unsupported", "security/python/eval", "errors/js/npm/eresolve"
+	repo := os.DirFS("..")
+	errs, err := handbook.LoadErrors(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fix := errs[slices.IndexFunc(errs, func(e handbook.Entry) bool { return "errors/"+e.ID == mixed })].Fix
+	_, second, _ := strings.Cut(fix, "\n2. ")
+	second, _, _ = strings.Cut(second, "\n3. ")
+	s, err := load(withTests{repo, fmt.Sprintf(`{"js/node/openssl-unsupported": [{"steps": [2], "date": "2026-12-30", "with": ["Node.js 22.24.0", "a<b 1.0"], "mark": %q}],
+		"security/python/eval": [{"date": "2026-12-29", "with": ["Python 3.15.3"]}]}`, handbook.Mark("2. "+second))}, testURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const evidence = `<a href="https://github.com/ultradevx/oopsdex/blob/main/labs/evidence/`
+	pages := map[string]string{}
+	for _, e := range slices.Concat(s.Errors, s.Checks) {
+		if e.Path != mixed && e.Path != whole && e.Path != none {
+			continue
+		}
+		data, err := render("entry.html", page{Site: s, Language: s.languages[0], Path: e.Path + "/", Root: "../", Home: "../", Title: e.Title, Entry: e})
+		if err != nil {
+			t.Fatal(err)
+		}
+		checkTags(t, e.Path, string(e.Fix))
+		// Without the drawings, the text says it all.
+		pages[e.Path] = regexp.MustCompile(`<svg.*?</svg>`).ReplaceAllString(string(data), "")
+		if strings.Contains(e.search.Fix, "ested") {
+			t.Errorf("the search finds the labels of %s: %s", e.Path, e.search.Fix)
+		}
+	}
+	for path, wants := range map[string][]string{
+		mixed: {
+			`<code>npm install -D webpack@4.47</code></pre></div>` + "\n" + `<p class="ran">Fixed it on Linux on 30 Dec 2026, with Node.js 22.24.0, a&lt;b 1.0</p>` + "\n</li>",
+			// Below the list with the systems, and not a part of its last item.
+			"</li></ul>\n" + `<p class="not-ran">Not tested yet</p>` + "\n</li></ol>\n<p>The last way",
+			`<span>1 of 3 steps ran on a real app. ` + evidence + `js/node/openssl-unsupported.md">See the test</a></span>`,
+		},
+		whole: {
+			`<p class="ran">A part of this fix ran on Linux on 29 Dec 2026, with Python 3.15.3</p>`,
+			`<span>A part of this fix ran on a real app. ` + evidence + `security/python/eval.md">See the test</a></span>`,
+		},
+		none: {
+			`<p class="not-ran">Not tested on a real app yet</p>`,
+			`<p>Not tested on a real app yet. <a href="https://github.com/ultradevx/oopsdex/blob/main/labs/README.md">Add a test</a></p>`,
+		},
+	} {
+		for _, want := range wants {
+			if !strings.Contains(pages[path], want) {
+				t.Errorf("the page of %s has no\n%s\nin\n%s", path, want, pages[path])
+			}
+		}
+	}
+	if n := strings.Count(pages[mixed], `class="not-ran"`); n != 2 {
+		t.Errorf("%s has %d steps without a test, want 2", mixed, n)
+	}
+}
+
 // TestCheckPolicy is strict on purpose. The page check/ gets the code of other people, and this
 // rule blocks requests to other websites. If you must change it, explain why in the pull request.
 func TestCheckPolicy(t *testing.T) {
@@ -389,10 +604,42 @@ func TestCheckPolicy(t *testing.T) {
 			t.Errorf("there is a %s before the rule, so it doesn't count for that", tag)
 		}
 	}
-	if strings.Contains(string(files["index.html"]), "Content-Security-Policy") {
-		t.Error("the rule is made for the page check/ and could break the others")
+}
+
+// TestPagePolicy checks that no page can send something to another website. The pages check/ and
+// share/ have their own rule, because they also start a program.
+func TestPagePolicy(t *testing.T) {
+	_, files := buildSite(t)
+	const start = `<meta http-equiv="Content-Security-Policy" content="`
+	for name, data := range files {
+		if path.Ext(name) != ".html" {
+			continue
+		}
+		want := pagePolicy
+		switch { // also in the other languages, like es/check/
+		case strings.HasSuffix(name, "check/index.html"):
+			want = checkPolicy
+		case strings.HasSuffix(name, "share/index.html"):
+			want = sharePolicy
+		}
+		page := html.UnescapeString(string(data))
+		before, _, ok := strings.Cut(page, start+want+`">`)
+		if !ok || strings.Count(page, "Content-Security-Policy") != 1 {
+			t.Errorf("%s doesn't have exactly this rule: %s", name, want)
+		}
+		for _, tag := range []string{"<script", "<link", "<img", "<body"} {
+			if strings.Contains(before, tag) {
+				t.Errorf("%s has a %s before the rule, so it doesn't count for that", name, tag)
+			}
+		}
+		// The rule blocks these, so they would do nothing.
+		for _, m := range blocked.FindAllString(string(data), -1) {
+			t.Errorf("%s has %q, which its rule blocks. Put it into style.css or page.js", name, m)
+		}
 	}
 }
+
+var blocked = regexp.MustCompile(`<script(?:>| type="module">)|<style|<[^>]* (?:style|on[a-z]+)="`)
 
 // TestCheckPage checks that the page knows every security check, and that the example works.
 func TestCheckPage(t *testing.T) {

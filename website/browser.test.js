@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { createRequire } from "node:module";
 import { tmpdir } from "node:os";
 import { extname, join } from "node:path";
 import { test } from "node:test";
@@ -23,21 +24,24 @@ const listen = async (answer) => {
   return { server, address: `http://127.0.0.1:${server.address().port}` };
 };
 
+// withoutPolicy takes the rule of a page away, so that a test can add its own script to it.
+const withoutPolicy = (page) => page.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, "");
+
 const silent = "the page said nothing for 40 seconds";
 
 // visit opens a page in Chrome until the page sends something to /told, and returns that.
 // change can edit a file before the browser gets it. On GitHub, Chrome sometimes doesn't
 // start for a while, so a page that says nothing gets a second try in a new Chrome.
-async function visit(path, change) {
+async function visit(path, change, options = []) {
   try {
-    return await visitOnce(path, change);
+    return await visitOnce(path, change, options);
   } catch (error) {
     if (error.message !== silent) throw error;
-    return await visitOnce(path, change);
+    return await visitOnce(path, change, options);
   }
 }
 
-async function visitOnce(path, change) {
+async function visitOnce(path, change, options) {
   let tell;
   const told = new Promise((resolve) => { tell = resolve; });
   const { server, address } = await listen((request, response) => {
@@ -55,7 +59,7 @@ async function visitOnce(path, change) {
   });
   const profile = mkdtempSync(join(tmpdir(), "oopsdex-chrome-"));
   const browser = spawn(chrome, ["--headless", "--no-sandbox", "--disable-gpu", "--no-first-run", "--no-proxy-server", `--user-data-dir=${profile}`,
-    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", address + path], { stdio: "ignore" });
+    "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1", ...options, address + path], { stdio: "ignore" });
   const closed = new Promise((resolve) => { browser.on("close", resolve); });
   let timer;
   try {
@@ -134,6 +138,32 @@ test("the page share/ hides the secrets of the example", { skip }, async () => {
   }
 });
 
+test("the scripts speak the language of the page", { skip }, async () => {
+  const check = await visit("/ku/check/?example", (name, data) => (name !== "/check/report.js" ? data : `${data}
+    const look = setInterval(() => {
+      if (!hero.classList.contains("done")) return;
+      clearInterval(look);
+      fetch("/told", { method: "POST", body: JSON.stringify({ say: say.textContent, report: report.lang, link: report.querySelector(".text a").href }) });
+    }, 50);`));
+  assert.equal(check.say, "Di nimûne de 4 pirsgirêkên gengaz hatin dîtin.");
+  assert.equal(check.report, "en"); // it comes from the handbook
+  assert.match(new URL(check.link).pathname, /^\/security\//);
+
+  const search = await visit("/ku/", (name, data) => (name !== "/page.js" ? data : `${data}
+    const ask = async (value) => {
+      text.value = value;
+      const { words, entries } = await lookUp(value, false);
+      const box = node("p", {}, ...words);
+      return { words: box.textContent, link: box.querySelector("a")?.textContent, first: results(entries)[0]?.firstChild.getAttribute("href") };
+    };
+    const text = document.getElementById("text");
+    fetch("/told", { method: "POST", body: JSON.stringify([await ask("npm error code ERESOLVE"), await ask("Zorblax quux failed: 0x1234 flim")]) });`));
+  assert.equal(search[0].words, "Hat dîtin:");
+  assert.match(new URL(search[0].first).pathname, /^\/errors\/js\/npm\/eresolve\//);
+  assert.match(search[1].words, /^Oopsdex hîn vê çewtiyê nas nake\..* ji me re bibêje çawa, da ku/);
+  assert.equal(search[1].link, "ji me re bibêje çawa");
+});
+
 test("a page that can't load its scripts says it", { skip }, async () => {
   const { say } = await visit("/check/?example", (name, data) => {
     if (name === "/check/run.js") return "this is not JavaScript";
@@ -192,14 +222,14 @@ test("a list shows one framework, one language, or what somebody searches", { sk
 test("the tasks have filters and pages", { skip }, async () => {
   // The website of a test has no tasks from GitHub, so this one gets its own: 45 easy errors and 3 hard ones.
   const row = (n) => `<li data-level="${n > 45 ? "hard" : "easy"}" data-kind="${n > 45 ? "code" : "error"}"><a href="#t${n}">Task ${n}</a></li>`;
-  const list = `<ul class="board-list" data-one="open task" data-many="open tasks">${Array.from({ length: 48 }, (_, i) => row(i + 1)).join("")}</ul>`;
+  const list = `<ul class="board-list" data-one="1 open task" data-many="{1} open tasks">${Array.from({ length: 48 }, (_, i) => row(i + 1)).join("")}</ul>`;
   const page = readFileSync(join(fileURLToPath(new URL("pages", import.meta.url)), "contribute.html"), "utf8");
   const filters = page.slice(page.indexOf('<div class="filters"'), page.indexOf("{{end}}<div class=\"tasks\">"));
-  const steps = await visit("/contribute/?page=2", (name, data) => name !== "/contribute/index.html" && name !== "/contribute/" ? data : data
-    .replace("</main>", `${filters.replace("<div class=\"filter\"", "<input name=\"word\">$&")}<div class="board"><p id="shown"></p>${list}<p class="empty" hidden></p><nav class="pages" hidden></nav></div></main>`)
+  const steps = await visit("/contribute/?page=2", (name, data) => name !== "/contribute/index.html" && name !== "/contribute/" ? data : withoutPolicy(data)
+    .replace("</main>", `${filters.replace("<div class=\"filter\"", "<input name=\"word\">$&")}<div class="board"><p id="shown"></p><p id="taken">2 more</p>${list}<p class="empty" hidden></p><nav class="pages" hidden></nav></div></main>`)
     .replace("</body>", `<script type="module">
       const wait = () => new Promise((resolve) => setTimeout(resolve, 150));
-      const say = () => ({ shown: document.getElementById("shown").textContent, address: location.search,
+      const say = () => ({ shown: document.getElementById("shown").textContent, address: location.search, taken: !document.getElementById("taken").hidden,
         tasks: [...document.querySelectorAll(".board-list li:not([hidden])")].map((li) => li.textContent.slice(5)),
         pages: [...document.querySelectorAll(".pages:not([hidden]) > *")].map((el) => el.textContent + (el.ariaCurrent ? "*" : "")).join(" ") });
       const steps = [];
@@ -220,15 +250,16 @@ test("the tasks have filters and pages", { skip }, async () => {
   assert.deepEqual([back.address, back.tasks[0]], ["?page=2", "21"]);
   assert.deepEqual([hard.address, hard.shown, hard.tasks, hard.pages], ["?level=hard", "3 open tasks fit these filters", ["46", "47", "48"], ""]);
   assert.deepEqual([found.address, found.shown, found.tasks], ["?level=hard&word=TASK+47", "1 open task fits these filters", ["47"]]);
+  assert.deepEqual([second, back, hard].map((step) => step.taken), [true, true, false], "the number of taken tasks is for all tasks, so not with a filter");
   assert.equal(steps.hidden, true, "a filter that no task fits isn't shown");
 });
 
-test("the menu is one line on every computer, and no page is wider than its window", { skip }, async () => {
+test("the menu is one line on a computer and behind a button on a phone, and no page is wider than its window", { skip }, async () => {
   // Each width is a frame, because the window of the test has one size.
-  const seen = await visit("/privacy/", (name, data) => (name !== "/privacy/index.html" && name !== "/privacy/" ? data : data.replace("</body>", `<script type="module">
+  const seen = await visit("/privacy/", (name, data) => (name !== "/privacy/index.html" && name !== "/privacy/" ? data : withoutPolicy(data).replace("</body>", `<script type="module">
     if (self === top) {
       const seen = {};
-      for (const page of ["/", "/check/", "/errors/", "/install/", "/contribute/"]) for (const width of [320, 390, 768, 1100, 1239, 1240, 1366, 1920, 2560]) {
+      for (const page of ["/", "/check/", "/errors/", "/install/", "/contribute/", "/ku/", "/ku/install/", "/ckb/", "/ar/", "/ar/check/", "/ar/errors/"]) for (const width of [320, 390, 768, 1100, 1239, 1240, 1366, 1920, 2560]) {
         const frame = document.createElement("iframe");
         frame.style = "width:" + width + "px;height:800px;border:0";
         frame.src = page;
@@ -238,19 +269,90 @@ test("the menu is one line on every computer, and no page is wider than its wind
         const top = (el) => Math.round(el.getBoundingClientRect().top);
         const links = [...inside.querySelectorAll("header nav a")].filter((a) => a.offsetParent);
         const nav = inside.querySelector("header nav");
-        seen[page + " " + width] = { wide: inside.documentElement.scrollWidth > width, lines: new Set(links.map(top)).size,
+        const button = inside.querySelector(".menu");
+        const closed = links.length;
+        if (button.offsetParent) button.click();
+        const opened = [...nav.querySelectorAll("a")].filter((a) => a.getBoundingClientRect().right <= width && a.offsetHeight >= 44 && a.offsetHeight < 62).length;
+        seen[page + " " + width] = { button: button.offsetParent !== null, closed, opened, all: nav.children.length, high: inside.querySelector("header").offsetHeight, wide: inside.documentElement.scrollWidth > width, lines: new Set(links.map(top)).size,
           broken: links.some((a) => a.offsetHeight > 50), beside: top(nav) < inside.querySelector(".brand").getBoundingClientRect().bottom - 5 };
         frame.remove();
       }
       await fetch("/told", { method: "POST", body: JSON.stringify(seen) });
     }
   </script></body>`)));
-  for (const [where, { wide, lines, broken, beside }] of Object.entries(seen)) {
+  for (const [where, { wide, lines, broken, beside, button, closed, opened, all, high }] of Object.entries(seen)) {
     const width = Number(where.split(" ")[1]);
     assert.equal(wide, false, `${where}: the page is wider than its window`);
+    assert.equal(button, width <= 860, `${where}: the button for the menu`);
+    if (button) {
+      assert.deepEqual([closed, opened, high], [0, all, 66], `${where}: the button shows all links, each large enough for a finger`);
+      continue;
+    }
     assert.deepEqual([lines, broken], [1, false], `${where}: the menu has more than one line`);
     if (width >= 1240) assert.equal(beside, true, `${where}: the menu is not next to the name`);
   }
+});
+
+test("the box and its button are in sight on a low screen, and the page grows on a very large one", { skip }, async () => {
+  // A browser on a TV that shows everything at 150%, a small laptop, a normal screen, a large monitor and a 4K one
+  const seen = await visit("/privacy/", (name, data) => (name !== "/privacy/index.html" && name !== "/privacy/" ? data : withoutPolicy(data).replace("</body>", `<script type="module">
+    if (self === top) {
+      const seen = {};
+      for (const [page, box] of [["/", "#search"], ["/share/", "#clean"], ["/ckb/", "#search"]]) for (const [width, height] of [[1280, 560], [1366, 650], [1920, 900], [2560, 1300], [3840, 2000]]) {
+        const frame = document.createElement("iframe");
+        frame.style = "width:" + width + "px;height:" + height + "px;border:0";
+        frame.src = page;
+        await new Promise((resolve) => { frame.onload = resolve; document.body.append(frame); });
+        await frame.contentWindow.document.fonts.ready;
+        const inside = frame.contentDocument;
+        const end = Math.max(...[...inside.querySelectorAll(box + " .buttons button")].map((b) => b.getBoundingClientRect().bottom));
+        seen[page + " " + width] = { left: Math.round(height - end), part: inside.querySelector(box).getBoundingClientRect().width / width, wide: inside.documentElement.scrollWidth > width };
+        frame.remove();
+      }
+      await fetch("/told", { method: "POST", body: JSON.stringify(seen) });
+    }
+  </script></body>`)));
+  assert.equal(Object.keys(seen).length, 15);
+  for (const [where, { left, part, wide }] of Object.entries(seen)) {
+    assert.ok(left >= 0, `${where}: the button is ${-left} pixels below the screen`);
+    assert.ok(part > 0.4, `${where}: the box takes only ${Math.round(part * 100)}% of the screen`);
+    assert.equal(wide, false, `${where}: the page is wider than its window`);
+  }
+});
+
+// axe-core knows the rules for people who use a keyboard or a screen reader, or who can't see
+// well: https://github.com/dequelabs/axe-core. It can't find everything, so also try a new page
+// yourself, with only the Tab key.
+const PAGES = {
+  "/": "true", "/errors/": "true", "/security/": "true", "/errors/php/laravel/missing-app-key/": "true",
+  "/security/js/node/sql-injection/": "true", "/news/": "true", "/install/": "true", "/contribute/": "true", "/privacy/": "true", "/404.html": "true",
+  "/check/?example": 'document.querySelector("#top.done")', // wait until the example is there
+  "/share/?example": '!document.getElementById("fixes").hidden',
+  // From right to left, and with a menu for the languages
+  "/ar/": "true", "/ar/errors/": "true", "/ar/check/?example": 'document.querySelector("#top.done")',
+};
+test("everybody can use the pages", { skip, concurrency: 3 }, async (t) => {
+  const axe = readFileSync(createRequire(import.meta.url).resolve("axe-core/axe.min.js"), "utf8").replaceAll("</script", "<\\/script");
+  const look = async (page, ready, dark) => {
+    const script = `
+      const wait = () => new Promise((done) => setTimeout(done, 100));
+      while (!(${ready})) await wait();
+      for (const more of document.querySelectorAll("details")) more.open = true;
+      await document.fonts.ready;
+      await wait();
+      const { violations } = await axe.run(document, { resultTypes: ["violations"] });
+      const problems = violations.filter(({ impact }) => impact === "serious" || impact === "critical")
+        .map(({ id, help, nodes }) => ({ id, help, places: nodes.map((node) => node.html.slice(0, 200) + ": " + node.failureSummary) }));
+      await fetch("/told", { method: "POST", body: JSON.stringify({ problems, dark: matchMedia("(prefers-color-scheme: dark)").matches }) });`;
+    const seen = await visit(page, (name, data) => (name !== page.replace("?example", "") ? data : data
+      .replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, "")
+      .replaceAll('"https://oopsdex.ultradevx.dev/', '"/') // the page for wrong addresses has full links, also to its style
+      .replace("</body>", () => `<script>${axe}</script><script type="module">${script}</script></body>`)),
+    [`--blink-settings=preferredColorScheme=${dark ? 0 : 1}`]);
+    assert.deepEqual(seen, { problems: [], dark });
+  };
+  await Promise.all(Object.entries(PAGES).flatMap(([page, ready]) =>
+    [false, true].map((dark) => t.test(`${page} ${dark ? "dark" : "light"}`, () => look(page, ready, dark)))));
 });
 
 test("nothing can be sent to another website", { skip }, async () => {
@@ -262,22 +364,24 @@ test("nothing can be sent to another website", { skip }, async () => {
     response.end();
   });
   // share/ uses the same worker. People trust it with their logs.
+  // The search box of every page says that nothing is sent, so the start page is here too.
   const attack = (page, script, policy) => visit(page, (name, data) => {
     if (name === "/check/worker.js") return `(async () => { ${escape("worker", other.address)} postMessage({ ready: true }); })();`;
-    if (name === script) return `${data}\n (async () => { await ready; ${escape("page", other.address)} fetch("/told", { method: "POST", body: "{}" }); })();`;
-    if (name === page) return policy ? data : data.replace(/<meta http-equiv="Content-Security-Policy"[^>]*>/, "");
+    if (name === script) return `${data}\n (async () => { ${page === "/" ? "" : "await ready;"} ${escape("page", other.address)} fetch("/told", { method: "POST", body: "{}" }); })();`;
+    if (name === page) return policy ? data : withoutPolicy(data);
     return data;
   });
   try {
-    for (const [page, script] of [["/check/", "/check/report.js"], ["/share/", "/check/share.js"]]) {
+    for (const [page, script] of [["/check/", "/check/report.js"], ["/share/", "/check/share.js"], ["/", "/page.js"]]) {
       got = [];
       await attack(page, script, true);
       assert.deepEqual(got, [], page);
 
       // Without the policy, all of them get out. Otherwise this test would prove nothing.
       await attack(page, script, false);
+      const worker = page === "/" ? [] : ["worker-fetch", "worker-import.js", "worker-post"]; // the start page has none
       assert.deepEqual([...new Set(got)].sort(), ["page-beacon", "page-fetch", "page-frame", "page-image", "page-import.js", "page-post",
-        "worker-fetch", "worker-import.js", "worker-post"], page);
+        ...worker], page);
     }
   } finally {
     other.server.close();

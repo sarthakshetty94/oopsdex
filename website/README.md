@@ -22,9 +22,19 @@ The page [check/](https://oopsdex.ultradevx.dev/check/) and the lists have their
 They need Node.js 22 or newer, and Chrome:
 
 ```sh
+npm ci --prefix website   # only axe-core, which the website itself doesn't use
 go run ./website
 node --test website/check.test.js website/browser.test.js
 ```
+
+One of them checks the pages with [axe-core](https://github.com/dequelabs/axe-core), so that
+everybody can use them: with a keyboard, with a screen reader, or without seeing well. For a new
+kind of page, add it to `PAGES` in `browser.test.js`.
+
+The pages are also in other languages, like [Kurdish](https://oopsdex.ultradevx.dev/ckb/). Write
+every new text in English, as you would without them: the build finds the texts by itself, also
+`t("…")` in the scripts. Until somebody translates a new text, it is in English on every page. How
+to translate is in [CONTRIBUTING.md](../CONTRIBUTING.md#translating-the-website).
 
 | File | What is in it |
 | --- | --- |
@@ -33,9 +43,11 @@ node --test website/check.test.js website/browser.test.js
 | `lists.go` | Sorts the lists by language and framework |
 | `logos/` | The logos in these lists. A new folder in the handbook works without one |
 | `install.go` | The files and commands on the install page |
+| `languages.go` | Finds the texts of the pages, and replaces them with those of another language |
+| `languages/` | One file for each other language |
 | `near.go` | Finds the similar errors for the end of each page |
 | `news.go` | Sorts the [news](https://oopsdex.ultradevx.dev/news/). [internal/news](../internal/news) finds them |
-| `feed.go` | The Atom feed of the news, `news/feed.xml`, for feed readers |
+| `feed.go` | The Atom feeds for feed readers: the news in `news/feed.xml`, and new entries of the handbook in `feed.xml` |
 | `github.go` | Asks GitHub for the newest version, everybody who helped, and who added each entry |
 | `markdown.go` | Turns the text of an entry into HTML |
 | `check.go` | What the page `check/` needs: the program, the handbook, an example and its strict rule |
@@ -43,6 +55,8 @@ node --test website/check.test.js website/browser.test.js
 | `pages/` | The HTML of each kind of page |
 | `static/` | The style, the script, the fonts and the preview picture for shared links |
 | `preview.html` | The source of that picture |
+| `share.go` | Makes the picture of each error and security check, with its title |
+| `share/` | The card and the letters for these pictures, and the files that make them |
 
 The box uses the same search as our Discord bot, [bot/search.js](../bot/search.js). If no error
 matches exactly, it shows up to three that look similar. The search runs in
@@ -54,10 +68,14 @@ copied when the website is built.
 
 ## Publish it
 
-After a merge, [website.yml](../.github/workflows/website.yml) publishes it on GitHub Pages.
+After a merge, [website.yml](../.github/workflows/website.yml) publishes it on GitHub Pages. It also
+does that when a task is new, taken or done, so the list of tasks is never old for long.
 Every hour, [our bot](../bot/website.js) starts it again, to look for news. After that, it
 [updates our Discord server](../docs/ARCHITECTURE.md#how-the-discord-server-stays-up-to-date).
 This needs one setting in the repository: **Settings** > **Pages** > **Source**: GitHub Actions.
 
-The fonts are [Rubik](static/fonts/rubik-LICENSE.txt) and
-[JetBrains Mono](static/fonts/jetbrains-mono-LICENSE.txt), both under the SIL Open Font License.
+The fonts are [Rubik](static/fonts/rubik-LICENSE.txt),
+[JetBrains Mono](static/fonts/jetbrains-mono-LICENSE.txt), and
+[Noto Kufi Arabic](static/fonts/noto-kufi-arabic-LICENSE.txt) for Kurdish and Arabic, with only the
+letters that we need. All are under the SIL Open Font License.
+Most flags in `static/flags/` are from [flag-icons](https://github.com/lipis/flag-icons), under the MIT License.

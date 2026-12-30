@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -171,7 +172,22 @@ func TestDoctorOffline(t *testing.T) {
 		t.Errorf("warnings don't fail, and the left out areas don't count:\n%s", out)
 	}
 }
+func TestDoctorEmptyFolder(t *testing.T) {
+	code, out, errOut := doctorApp(t, "v0.6.0", t.TempDir(), "--offline")
 
+	if code != exitFailure {
+		t.Errorf("exit code = %d, want %d", code, exitFailure)
+	}
+	if !strings.Contains(out, "– Addresses") {
+		t.Errorf("expected Addresses to be skipped:\n%s", out)
+	}
+	if !strings.Contains(out+errOut, "Oopsdex found nothing to look at here") {
+		t.Errorf("missing empty-folder message:\n%s%s", out, errOut)
+	}
+	if strings.Contains(out, "Everything that Oopsdex can look at is fine.") {
+		t.Errorf("reported success even though every check was skipped:\n%s", out)
+	}
+}
 func TestDoctorJSON(t *testing.T) {
 	folder := sickShop(t)
 	code, out, _ := doctorApp(t, "v0.5.0", folder, "--json", "--offline")
@@ -231,7 +247,7 @@ func TestDoctorMarkdown(t *testing.T) {
 			t.Errorf("missing %q in:\n%s", want, out)
 		}
 	}
-	if code, _, errOut := doctorApp(t, "v0.6.0", t.TempDir(), "--offline", "--markdown"); code != exitOK {
+	if code, _, errOut := doctorApp(t, "v0.6.0", t.TempDir(), "--offline", "--markdown"); code != exitFailure {
 		t.Errorf("empty project: exit code %d, %s", code, errOut)
 	}
 }
@@ -243,6 +259,71 @@ func TestDoctorMarkdownCells(t *testing.T) {
 	})
 	if !strings.Contains(out.String(), "| ! | Logs | a\\|b &lt;details&gt; | oopsdex explain a\\|b.log |\n") {
 		t.Error(out.String())
+	}
+}
+
+// hostile is a name that clears the terminal, changes its title and turns the text around.
+const hostile = "a\x1b[2J\x1b]0;HACKED\a\u202eb"
+
+// TestNamesCantControlTheTerminal gives such names to folders and files, and looks at
+// everything that is printed with them.
+func TestNamesCantControlTheTerminal(t *testing.T) {
+	folder := filepath.Join(t.TempDir(), hostile)
+	if err := os.Mkdir(folder, 0o755); err != nil {
+		t.Skip(err) // Windows doesn't allow it
+	}
+	log := filepath.Join(folder, "storage", "logs", hostile+".log")
+	writeIn(t, folder, "storage/logs/"+hostile+".log", "npm error code ERESOLVE\n")
+	writeIn(t, folder, hostile+"/package.json", `{"dependencies": {"stripe": "1"}}`)
+	writeIn(t, folder, hostile+"/app.py", "import requests\nrequests.get(url, verify=False)\n")
+	writeIn(t, folder, hostile+"/app.php", "<?php\nHttp::get('http://api.shop.com/x');\n")
+	writeIn(t, folder, hostile+"/package-lock.json", "{")
+	writeIn(t, folder, "empty/"+hostile+"/notes.txt", "")
+	missing := filepath.Join(folder, "missing"+hostile)
+
+	doctor := func(args ...string) (int, string, string) { return doctorApp(t, "v0.6.0", args...) }
+	run := func(args ...string) (int, string, string) { return oopsdex("", args...) }
+	for _, tt := range []struct {
+		run  func(...string) (int, string, string)
+		args []string
+	}{
+		{doctor, []string{folder, "--offline"}},
+		{doctor, []string{folder, "--offline", "--markdown"}},
+		{doctor, []string{missing}},
+		{run, []string{"check", folder}},
+		{run, []string{"check", "--fix", folder}},
+		{run, []string{"check", "--fix", "--dry-run", "--force", folder}},
+		{run, []string{"check", filepath.Join(folder, "empty", hostile)}},
+		{run, []string{"watch", folder}},
+		{run, []string{"watch", filepath.Join(folder, "empty", hostile)}},
+		{run, []string{"packages", folder}},
+		{run, []string{"packages", filepath.Join(folder, "empty", hostile)}},
+		{run, []string{"scan", filepath.Join(folder, "empty", hostile)}},
+		{run, []string{"explain", log, log}},
+		{run, []string{"explain", filepath.Dir(log)}},
+		{run, []string{"explain", log, missing}},
+		{run, []string{"redact", filepath.Join(folder, hostile)}},
+		{run, []string{"dashboard", log}},
+	} {
+		_, out, errOut := tt.run(tt.args...)
+		if all := out + errOut; strings.ContainsAny(all, "\x1b\a\u202e") || !strings.Contains(all, "HACKED") && !strings.Contains(all, "storage") {
+			t.Errorf("%q prints:\n%q", tt.args, all)
+		}
+	}
+
+	var out bytes.Buffer
+	printRunReports(&out, []source{{name: hostile, report: explain.Report{Findings: []explain.Finding{{Entry: &entries(t)[0]}}}}})
+	if strings.ContainsAny(out.String(), "\x1b\u202e") || !strings.Contains(out.String(), "In a?[2J") {
+		t.Errorf("run --log prints:\n%q", out.String())
+	}
+	out.Reset()
+	found, err := outage.Scan(folder)
+	printDetected(&out, folder, found)
+	if err != nil || strings.ContainsAny(out.String(), "\x1b\u202e") || !strings.Contains(out.String(), `"stripe" in a?[2J`) {
+		t.Errorf("scan: %v, prints:\n%q", err, out.String())
+	}
+	if got := printableError(errors.New("one\ntwo\x1b")); got != "one\ntwo?" {
+		t.Errorf("an error with two lines: %q", got)
 	}
 }
 
@@ -272,8 +353,19 @@ func TestDoctorMistakes(t *testing.T) {
 }
 
 func TestQuoteArg(t *testing.T) {
-	if got := quoteArg("my shop/logs"); got != `"my shop/logs"` {
-		t.Errorf("got %s", got)
+	for _, tt := range []struct{ path, system, want string }{
+		{"logs/laravel.log", "linux", "logs/laravel.log"},
+		{"my shop/logs", "darwin", "'my shop/logs'"},
+		{"logs/x$(whoami).log", "linux", "'logs/x$(whoami).log'"},
+		{"logs/a;whoami", "linux", "'logs/a;whoami'"},
+		{`C:\Users\RUNNER~1\laravel.log`, "windows", `C:\Users\RUNNER~1\laravel.log`},
+		{`my shop\logs`, "windows", `"my shop\logs"`},
+		{"a&whoami.log", "windows", `"a&whoami.log"`},
+		{"x$(whoami)`”.log", "windows", "\"x`$(whoami)```”.log\""},
+	} {
+		if got := quoteArg(tt.path, tt.system); got != tt.want {
+			t.Errorf("%s on %s: got %s, want %s", tt.path, tt.system, got, tt.want)
+		}
 	}
 }
 

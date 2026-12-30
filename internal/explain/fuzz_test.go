@@ -3,6 +3,8 @@ package explain
 import (
 	"bytes"
 	"os"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -11,7 +13,8 @@ import (
 )
 
 // Whatever a log contains, the report is consistent: every finding is counted on lines
-// that the log has, and no shown text is longer than an excerpt.
+// that the log has, and no shown text is longer than an excerpt. It is also the same as if
+// every line is compared with every entry.
 func FuzzLog(f *testing.F) {
 	entries, err := handbook.LoadErrors(os.DirFS("../.."))
 	if err != nil {
@@ -19,6 +22,7 @@ func FuzzLog(f *testing.F) {
 	}
 	for i := range entries {
 		f.Add([]byte(entries[i].Examples[0] + "\nsomething Error\n" + entries[i].Examples[0]))
+		f.Add([]byte(inJSON(f, "log", entries[i].Examples[0]+"\n", "stream", "stderr")))
 	}
 	f.Fuzz(func(t *testing.T, data []byte) {
 		if len(data) > 4000 {
@@ -31,6 +35,9 @@ func FuzzLog(f *testing.F) {
 		report, err := Log(bytes.NewReader(data), entries)
 		if err != nil {
 			t.Fatal(err)
+		}
+		if want := oneByOne(t, data, entries).Report; !reflect.DeepEqual(withoutSimilar(report), want) {
+			t.Fatalf("got\n%+v\nwant\n%+v", report, want)
 		}
 		short := func(text string) {
 			if n := len([]rune(text)); n > logs.MaxExcerpt+1 {
@@ -47,7 +54,10 @@ func FuzzLog(f *testing.F) {
 			}
 			short(found.Text)
 		}
-		for _, u := range report.Unknown {
+		if len(report.Findings) == 0 && report.OtherCount > 0 || len(report.Others) > min(maxUnknown, report.OtherCount) {
+			t.Fatalf("%d other lines, and %d are shown", report.OtherCount, len(report.Others))
+		}
+		for _, u := range slices.Concat(report.Unknown, report.Others) {
 			short(u.Text)
 			if u.Line < 1 || u.Line > total || strings.ContainsAny(u.Text, "\r\n") {
 				t.Fatalf("unknown line %d of %d: %q", u.Line, total, u.Text)

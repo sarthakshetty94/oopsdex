@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"io"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -79,7 +81,7 @@ func runDoctor(args []string, d doctor, stdout io.Writer) (int, error) {
 	// The commands in the lines must work where the person is now.
 	in := ""
 	if folder != "." {
-		in = " " + quoteArg(folder)
+		in = " " + quoteArg(folder, runtime.GOOS)
 	}
 
 	frameworks, err := project.Frameworks(folder, exclude)
@@ -118,6 +120,9 @@ func runDoctor(args []string, d doctor, stdout io.Writer) (int, error) {
 	code := exitOK
 	if slices.ContainsFunc(lines, func(l doctorLine) bool { return l.Status == statusProblem }) {
 		code = exitProblem
+	} else if !slices.ContainsFunc(lines, func(l doctorLine) bool { return l.Status != statusSkipped }) {
+		code = exitFailure
+
 	}
 	abs, _ := filepath.Abs(folder)
 	title := filepath.Base(abs)
@@ -129,6 +134,11 @@ func runDoctor(args []string, d doctor, stdout io.Writer) (int, error) {
 	}
 	if len(frameworks) > 0 {
 		title += ": " + strings.Join(frameworks, ", ")
+	}
+	// The names of files and folders come from the project.
+	title = printable(title)
+	for i := range lines {
+		lines[i].Summary, lines[i].Command = printable(lines[i].Summary), printable(lines[i].Command)
 	}
 	if markdown {
 		printDoctorMarkdown(stdout, title, lines)
@@ -198,7 +208,7 @@ func doctorLogs(folder string, exclude project.Exclude, entries []handbook.Entry
 	if len(withErrors) > 1 {
 		line.Summary = fmt.Sprintf("%s in %s, the newest is %s", plural(len(known), "known error"), plural(len(withErrors), "log"), newest.File)
 	}
-	line.Command = "oopsdex explain " + quoteArg(filepath.Join(folder, filepath.FromSlash(newest.File)))
+	line.Command = "oopsdex explain " + quoteArg(filepath.Join(folder, filepath.FromSlash(newest.File)), runtime.GOOS)
 	return line, found
 }
 
@@ -208,8 +218,11 @@ func doctorAddresses(folder string, services []handbook.Service, in string) doct
 	switch {
 	case err != nil:
 		return failedLine(line, err)
-	case report.Files == 0 || len(report.Addresses) == 0:
+	case report.Files == 0:
+		line.Status, line.Summary, line.Command = statusSkipped, "found no code that Oopsdex can check", ""
+	case len(report.Addresses) == 0:
 		line.Status, line.Summary, line.Command = statusOK, "the code talks to no outside address", ""
+
 	default:
 		look := 0
 		for _, a := range report.Addresses {
@@ -405,13 +418,24 @@ func hasHave(list []string) string {
 	return "have"
 }
 
-// quoteArg puts quotes around a path with spaces, so the command can be copied.
-func quoteArg(path string) string {
-	if strings.ContainsAny(path, " \t'\"") {
-		return `"` + path + `"`
+// quoteArg writes a path so that the command can be copied. A project from the internet can
+// have a file called x$(whoami).log, and that must not start anything.
+func quoteArg(path, system string) string {
+	switch {
+	case system != "windows":
+		return update.Quote(path)
+	case plainOnWindows.MatchString(path):
+		return path
 	}
-	return path
+	// The old command prompt doesn't know single quotes. PowerShell reads $ and curly quotes
+	// even between double ones, if there is no ` in front.
+	return `"` + readByPowerShell.ReplaceAllString(path, "`$0") + `"`
 }
+
+var (
+	plainOnWindows   = regexp.MustCompile(`^[A-Za-z0-9/\\:._~-]+$`)
+	readByPowerShell = regexp.MustCompile("[$`“”„]")
+)
 
 func nonNil(list []string) []string {
 	if list == nil {
@@ -470,6 +494,8 @@ func printDoctor(w io.Writer, title string, lines []doctorLine) {
 	}
 	fmt.Fprintln(w)
 	switch {
+	case count[statusSkipped] == len(lines):
+		fmt.Fprintln(w, "Oopsdex found nothing to look at here. Is this the folder of your project?")
 	case count[statusProblem]+count[statusWarning] == 0:
 		fmt.Fprintln(w, "Everything that Oopsdex can look at is fine.")
 	default:

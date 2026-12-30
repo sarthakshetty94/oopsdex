@@ -11,6 +11,7 @@ import (
 	"strings"
 
 	"github.com/ultradevx/oopsdex/internal/handbook"
+	"github.com/ultradevx/oopsdex/internal/project"
 )
 
 // FileFix is a file with the certain fixes for it.
@@ -126,15 +127,16 @@ func fixFile(root, name string, todo map[int]*lineTodo, checks []handbook.Check)
 			prev = text
 			continue
 		}
-		if text != t.old || strings.Contains(prev+text, "oopsdex:ignore") {
+		_, above := project.Ignores(name, []byte(prev))
+		if this, _ := project.Ignores(name, []byte(text)); text != t.old || this || above {
 			return FileFix{}, errChanged
 		}
 		fixed := FixedLine{Line: number, Old: text, New: text}
 		for _, i := range t.checks {
 			// After the first fix, another check may not find the line anymore.
-			if s, ok := fixLine(fixed.New, i, use, checks); ok {
+			if s, title, ok := fixLine(fixed.New, i, use, checks); ok {
 				fixed.New = s
-				fixed.Titles = append(fixed.Titles, checks[i].AutoFix.Title)
+				fixed.Titles = append(fixed.Titles, title)
 			}
 		}
 		if fixed.New == text {

@@ -1,4 +1,6 @@
-# Oopsie, our Discord bot
+# Oopsie, our bot
+
+Oopsie helps on Discord and on [GitHub](#on-github). This is what it can do on Discord:
 
 | Command | What it does |
 | --- | --- |
@@ -14,13 +16,74 @@ in `#roles`. Every hour, it starts the update of [our website](../website).
 Only the person who asks sees the answer. Oopsie saves nothing, and it answers only from
 the [handbook](../handbook), without AI.
 
+## On GitHub
+
+| When | What Oopsie does |
+| --- | --- |
+| `/take` or `/drop` in a task | Gives the task to the person, or takes it back |
+| A task was quiet for a week | Asks the person how it is going. After another week, the task is free again |
+| A new pull request, also of the team | Takes a first look: is the task linked, is the Go code formatted, and do the files of the handbook pass our tests |
+| Its tests fail | Shows the few lines of the log that matter, and how to try it at home. Says so when they pass |
+| It is merged, and the person isn't in the team | Says thanks, and shows a free task that is similar |
+| Somebody outside of the team didn't answer our review for a week | Asks once if the person needs help |
+
+It never approves or merges anything, and never runs code from a pull request. It runs in GitHub
+Actions and not in the worker below:
+
+| Workflow | Script |
+| --- | --- |
+| [take.yml](../.github/workflows/take.yml) | [take.sh](../scripts/take.sh) |
+| [first-look.yml](../.github/workflows/first-look.yml) | [scripts/look](../scripts/look/main.go) |
+| [failed-tests.yml](../.github/workflows/failed-tests.yml) | [scripts/failed](../scripts/failed/main.go) |
+| [thanks.yml](../.github/workflows/thanks.yml) | [thanks.sh](../scripts/thanks.sh) |
+| [quiet-tasks.yml](../.github/workflows/quiet-tasks.yml) | [quiet.sh](../scripts/quiet.sh) and [quiet-pulls.sh](../scripts/quiet-pulls.sh) |
+
+It works without any setup, but then the comments come from `github-actions`. To give Oopsie its own
+name and picture, once:
+
+1. [Create the GitHub App](https://github.com/settings/apps/new?name=Oopsie+of+Oopsdex&url=https%3A%2F%2Foopsdex.ultradevx.dev&description=Helps+people+who+contribute+to+Oopsdex&public=false&webhook_active=false&issues=write&pull_requests=write&contents=read).
+   This link fills in the form: the permissions **Issues** and **Pull requests** (read and write) and
+   **Contents** (read), and no webhook.
+2. Copy its **Client ID** into the repository variable `OOPSIE_CLIENT_ID`.
+3. Click **Generate a private key**, and put the text of that file into the repository secret
+   `OOPSIE_KEY`. Then delete the file.
+4. Open **Install App**, and install it only on this repository.
+
+## The GitHub App for every project
+
+People install this App to get [failed runs explained in their pull requests](../docs/github-app.md).
+It is another App than the one above, which only works in this repository.
+
+GitHub sends a request to `/github` of the same worker when a run ends. [github.js](github.js) checks
+its signature, reads the end of the failed step, and looks for the errors of the handbook. The comment
+only has text of the handbook, never a line of the log.
+
+To set it up, once:
+
+1. [Create the GitHub App](https://github.com/settings/apps/new?name=Oopsdex&url=https%3A%2F%2Foopsdex.ultradevx.dev&description=Explains+failed+runs+in+the+pull+request%2C+with+the+cause+and+the+fix&public=true&webhook_active=true&webhook_url=https%3A%2F%2Foopsie.oopsdex.workers.dev%2Fgithub&events%5B%5D=workflow_run&actions=read&pull_requests=write).
+   This link fills in the form: **Actions** (read), **Pull requests** (read and write), the event
+   **Workflow run**, and the address of the worker. Choose a long random text as the **Webhook secret**,
+   for example from `openssl rand -hex 32`.
+2. Put that text into the repository secret `EXPLAIN_APP_SECRET`.
+3. Click **Generate a private key**, and put the text of that file into the repository secret
+   `EXPLAIN_APP_KEY`. Then delete the file.
+4. Copy the **App ID**, the number and not the Client ID, into `EXPLAIN_APP_ID` in
+   [wrangler.toml](wrangler.toml). After the merge, the App works.
+5. If its address isn't `github.com/apps/oopsdex`, correct it in [docs/github-app.md](../docs/github-app.md).
+
+Don't install it on this repository: here, `failed-tests.yml` explains failed tests already.
+
 ## The online MCP server
 
-The same worker answers AI tools at `/mcp`, in [mcp.js](mcp.js): the Claude app, ChatGPT or
-Cursor add its address as a connector. It has four tools, `explain_error`, `search_handbook`,
-`get_entry` and `check_code`, with the same search as the bot. It only reads the handbook, needs
-no login, saves nothing, and never logs what people send. It can't read files, so a whole
-project needs the program: `oopsdex mcp`.
+The same worker answers AI tools at `/mcp`, in [mcp.js](mcp.js): ChatGPT or Cursor add its
+address as a connector, and the Claude app has it in
+[Claude's directory](https://claude.ai/directory/oopsdex). It has four tools, `explain_error`,
+`search_handbook`, `get_entry` and `check_code`, with the same search as the bot. It only reads
+the handbook, needs no login, saves nothing, and never logs what people send. It can't read
+files, so a whole project needs the program: `oopsdex mcp`.
+
+In Claude's directory, the description of a tool may only be about this tool. `bot.test.js`
+checks that.
 
 ## Work on it
 
@@ -40,6 +103,8 @@ node --test bot/bot.test.js
 | `website.js` | Starts the update of the website every hour |
 | `roles.js` | The roles that people choose for themselves, and the window for it |
 | `setup.js` | Creates these roles, and the message in `#roles` |
+| `github.js` | The GitHub App: explains failed runs in pull requests |
+| `hex.js` | Reads a signature |
 | `discord.js` | Asks Discord to do something |
 | `commands.js` | The list of commands, and sends it to Discord |
 | `export.go` | Turns the handbook into JSON |
